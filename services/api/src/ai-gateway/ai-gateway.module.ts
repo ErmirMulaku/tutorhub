@@ -14,8 +14,6 @@ import { RedisService } from './limits/redis.service.js';
 import { LlmModule } from './llm/llm.module.js';
 import { RagModule } from './rag/rag.module.js';
 import { ChatTask } from './tasks/chat.task.js';
-import { HelpQuestionTask } from './tasks/help-question.task.js';
-import { SummarizeConversationTask } from './tasks/summarize-conversation.task.js';
 import { AI_TASKS, TaskRegistryService, type TaskDefinition } from './tasks/task-registry.js';
 import { BookingToolsProvider } from './tools/booking.tools.js';
 import { HelpArticlesTool } from './tools/help-articles.tool.js';
@@ -52,17 +50,11 @@ import { UsageLogService } from './usage/usage-log.service.js';
       inject: [HelpArticlesTool, BookingToolsProvider],
     },
     ToolRegistryService,
-    HelpQuestionTask,
-    SummarizeConversationTask,
     ChatTask,
     {
       provide: AI_TASKS,
-      useFactory: (
-        helpQuestion: HelpQuestionTask,
-        summarizeConversation: SummarizeConversationTask,
-        chat: ChatTask,
-      ): TaskDefinition[] => [helpQuestion, summarizeConversation, chat],
-      inject: [HelpQuestionTask, SummarizeConversationTask, ChatTask],
+      useFactory: (chat: ChatTask): TaskDefinition[] => [chat],
+      inject: [ChatTask],
     },
     TaskRegistryService,
   ],

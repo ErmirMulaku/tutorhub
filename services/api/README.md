@@ -97,9 +97,9 @@ PrincipalGuard (401)
                 → UsageLogService.record + MetricsService.observeAiRequest
 ```
 
-`help_question` additionally retrieves help-article chunks before the model
-call (`RetrieverService` → S3 Vectors); a too-distant match answers _"I
-couldn't find this in the help center"_ without calling the LLM at all.
+The `chat` task's `search_help_articles` tool retrieves help-article chunks
+(`RetrieverService` → S3 Vectors); a too-distant match returns no result, so
+the model answers that it couldn't find it rather than guessing.
 
 ### Production mapping
 
@@ -154,16 +154,16 @@ curl -s localhost:4000/ai/tasks -H "Authorization: Bearer $TOKEN"
 
 curl -s -X POST localhost:4000/ai/chat -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"task":"help_question","input":{"question":"Can I cancel 2 hours before my lesson?"}}'
+  -d '{"task":"chat","input":{"messages":[{"role":"user","content":"Can I cancel 2 hours before my lesson?"}]}}'
 
 curl -N -X POST localhost:4000/ai/chat/stream -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"task":"help_question","input":{"question":"How do gift cards work?"}}'
+  -d '{"task":"chat","input":{"messages":[{"role":"user","content":"How do gift cards work?"}]}}'
 ```
 
 ### Known limitations
 
-- `help_question`'s RAG only covers the 12 seeded help articles — anything
+- Help-center RAG only covers the 12 seeded help articles — anything
   else correctly falls back to "I couldn't find this in the help center."
 - No streaming retry: once a model has sent a token, a mid-stream failure
   ends the response rather than failing over (non-streaming `/ai/chat` does
