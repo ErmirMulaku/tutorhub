@@ -18,6 +18,14 @@ jobs:
       HUSKY: '0'
       DATABASE_URL: postgresql://tutorhub:tutorhub@localhost:5432/tutorhub?schema=public
       JWT_SECRET: test-secret
+      # The API's AI gateway reads these at boot (ConfigService.getOrThrow),
+      # so without them it can't start. CI never calls AWS: the region just
+      # configures the Bedrock / S3 Vectors clients, and the bucket/index are
+      # placeholders. Redis (rate limits, cache) is a real service below.
+      AWS_REGION: eu-central-1
+      REDIS_URL: redis://localhost:6379
+      S3_VECTOR_BUCKET: ci-unused
+      S3_VECTOR_INDEX: ci-unused
       # dashboard-ng's Karma run: Angular's built-in launcher with Chrome's
       # sandbox off — the runner's kernel may refuse the sandbox's namespaces.
       KARMA_BROWSER: ChromeHeadlessNoSandbox
@@ -32,6 +40,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U tutorhub -d tutorhub"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -97,6 +114,14 @@ jobs:
       DATABASE_URL: postgresql://tutorhub:tutorhub@localhost:5432/tutorhub?schema=public
       JWT_SECRET: test-secret
       API_URL: http://localhost:4000
+      # The API's AI gateway reads these at boot (ConfigService.getOrThrow),
+      # so without them it can't start. CI never calls AWS: the region just
+      # configures the Bedrock / S3 Vectors clients, and the bucket/index are
+      # placeholders. Redis (rate limits, cache) is a real service below.
+      AWS_REGION: eu-central-1
+      REDIS_URL: redis://localhost:6379
+      S3_VECTOR_BUCKET: ci-unused
+      S3_VECTOR_INDEX: ci-unused
     services:
       postgres:
         image: postgres:17-alpine
@@ -108,6 +133,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U tutorhub -d tutorhub"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -150,14 +184,28 @@ jobs:
       - name: Re-seed before the booking E2E
         run: npm run db:seed --workspace @ermulaku/api
 
+      # Started and awaited here rather than through the action's `start` /
+      # `wait-on`, whose probe fails on its first attempt ("Socket closed
+      # before the connection was established") instead of retrying — the
+      # same workaround as the dashboard-ng-e2e job. The server keeps running
+      # into the next step.
+      - name: Start the marketplace
+        working-directory: apps/marketplace
+        run: |
+          npm run start > /tmp/marketplace.log 2>&1 &
+          for i in $(seq 1 120); do
+            if curl -sf -o /dev/null http://localhost:3200/en; then
+              echo "Marketplace is up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "Marketplace failed to start" >&2; cat /tmp/marketplace.log >&2; exit 1
+
       - name: Cypress search-to-book E2E
         uses: cypress-io/github-action@v6
         with:
           working-directory: apps/marketplace
           install: false
-          start: npm run start
-          wait-on: 'http://localhost:3200/en'
-          wait-on-timeout: 120
 
   dashboard-ng-e2e:
     name: Dashboard (Angular) · Cypress
@@ -174,29 +222,37 @@ jobs:
           node-version: 22
           cache: npm
 
-      # Only the dashboard and its workspace deps — the same install Vercel runs.
-      # A full `npm ci` would also run services/api's `postinstall`
-      # (`prisma generate`), which needs DATABASE_URL this job has no use for.
+      # Only the dashboard, its Reviews remote and their workspace deps — the
+      # same installs Vercel runs. A full `npm ci` would also run services/api's
+      # `postinstall` (`prisma generate`), which needs DATABASE_URL this job has
+      # no use for.
       - name: Install dependencies
-        run: npm ci --workspace=@ermulaku/dashboard-ng --include-workspace-root
+        run: >-
+          npm ci --workspace=@ermulaku/dashboard-ng --workspace=@ermulaku/dashboard-reviews
+          --include-workspace-root
 
       # The API is faked with cy.intercept fixtures, so no database or API
-      # server is started here — only the Angular dev server. It's started and
-      # awaited here rather than through the action's `start` / `wait-on`, whose
-      # probe failed on its first attempt ("Socket closed before the connection
-      # was established") instead of retrying; curl tries IPv6 and IPv4 and the
-      # loop retries. The server keeps running into the next step.
-      - name: Start the dashboard dev server
-        working-directory: apps/dashboard-ng
+      # server is started here — only the Angular dev servers. They're started
+      # and awaited here rather than through the action's `start` / `wait-on`,
+      # whose probe failed on its first attempt ("Socket closed before the
+      # connection was established") instead of retrying; curl tries IPv6 and
+      # IPv4 and the loop retries. The servers keep running into the next step.
+      #
+      # /reviews is served by the Reviews remote (apps/dashboard-reviews), which
+      # the dashboard loads at runtime from :3101, so both dev servers run.
+      - name: Start the dashboard and Reviews remote dev servers
         run: |
-          npm run dev > /tmp/ng-serve.log 2>&1 &
-          for i in $(seq 1 120); do
-            if curl -sf -o /dev/null http://localhost:3100/; then
-              echo "Dev server is up"; exit 0
+          (cd apps/dashboard-ng && npm run dev > /tmp/ng-serve.log 2>&1 &)
+          (cd apps/dashboard-reviews && npm run dev > /tmp/ng-serve-reviews.log 2>&1 &)
+          for i in $(seq 1 180); do
+            if curl -sf -o /dev/null http://localhost:3100/ &&
+               curl -sf -o /dev/null http://localhost:3101/remoteEntry.json; then
+              echo "Dev servers are up"; exit 0
             fi
             sleep 1
           done
-          echo "Dev server failed to start" >&2; cat /tmp/ng-serve.log >&2; exit 1
+          echo "Dev servers failed to start" >&2
+          cat /tmp/ng-serve.log /tmp/ng-serve-reviews.log >&2; exit 1
 
       - name: Cypress E2E (fixtures)
         uses: cypress-io/github-action@v6
