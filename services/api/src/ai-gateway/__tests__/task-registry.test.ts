@@ -1,10 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
-import type { TaskDefinition } from '../tasks/task-registry.js';
+import type { TaskDefinition, TaskName } from '../tasks/task-registry.js';
 import { TaskRegistryService } from '../tasks/task-registry.js';
 
-function fakeTask(name: 'help_question' | 'summarize_conversation'): TaskDefinition {
+// Fake names on purpose: these tests cover the registry mechanism, not the
+// real tasks, so they cast past the `TaskName` union.
+function fakeTask(name: string): TaskDefinition {
   return {
-    name,
+    name: name as TaskName,
     allowedKinds: ['student', 'tutor'],
     modelChain: ['stub-model'],
     promptVersion: 1,
@@ -23,27 +25,21 @@ function fakeTask(name: 'help_question' | 'summarize_conversation'): TaskDefinit
 
 describe('TaskRegistryService', () => {
   it('looks up a registered task by name', () => {
-    const help = fakeTask('help_question');
-    const registry = new TaskRegistryService([help, fakeTask('summarize_conversation')]);
+    const help = fakeTask('task_a');
+    const registry = new TaskRegistryService([help, fakeTask('task_b')]);
 
-    expect(registry.get('help_question')).toBe(help);
+    expect(registry.get('task_a')).toBe(help);
   });
 
   it('returns undefined for an unknown task name', () => {
-    const registry = new TaskRegistryService([fakeTask('help_question')]);
+    const registry = new TaskRegistryService([fakeTask('task_a')]);
 
     expect(registry.get('does_not_exist')).toBeUndefined();
   });
 
   it('lists every registered task', () => {
-    const registry = new TaskRegistryService([
-      fakeTask('help_question'),
-      fakeTask('summarize_conversation'),
-    ]);
+    const registry = new TaskRegistryService([fakeTask('task_a'), fakeTask('task_b')]);
 
-    expect(registry.list().map((task) => task.name)).toEqual([
-      'help_question',
-      'summarize_conversation',
-    ]);
+    expect(registry.list().map((task) => task.name)).toEqual(['task_a', 'task_b']);
   });
 });

@@ -7,7 +7,7 @@ import type { Principal } from '../auth/principal.js';
 import type { AiCacheService } from '../cache/ai-cache.service.js';
 import type { RateLimitService } from '../limits/rate-limit.service.js';
 import type { MetricsService } from '../../monitoring/metrics.service.js';
-import type { TaskDefinition } from '../tasks/task-registry.js';
+import type { TaskDefinition, TaskName } from '../tasks/task-registry.js';
 import { TaskRegistryService } from '../tasks/task-registry.js';
 import type { ToolDefinition, ToolRegistryService } from '../tools/tool-registry.js';
 import type {
@@ -25,6 +25,11 @@ class ConversationIdInputDto {
   @IsString()
   conversationId!: string;
 }
+
+// Fake task names on purpose: these tests cover the controller mechanism
+// (RBAC, validation, limits), not the real tasks.
+const OPEN_TASK = 'open_task' as string as TaskName;
+const TUTOR_ONLY_TASK = 'tutor_only_task' as string as TaskName;
 
 const student: Principal = { id: 's1', kind: 'student' };
 const tutor: Principal = { id: 't1', kind: 'tutor' };
@@ -63,8 +68,8 @@ function makeController(
   limits: RateLimitService = fakeLimits(),
   overrides: { tools?: ToolRegistryService; confirmations?: ConfirmationService } = {},
 ): AiGatewayController {
-  const helpQuestion: TaskDefinition = {
-    name: 'help_question',
+  const openTask: TaskDefinition = {
+    name: OPEN_TASK,
     allowedKinds: ['student', 'tutor'],
     modelChain: ['stub-model'],
     promptVersion: 1,
@@ -79,8 +84,8 @@ function makeController(
         usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 },
       }),
   };
-  const summarizeConversation: TaskDefinition = {
-    name: 'summarize_conversation',
+  const tutorOnlyTask: TaskDefinition = {
+    name: TUTOR_ONLY_TASK,
     allowedKinds: ['tutor'],
     modelChain: ['stub-model'],
     promptVersion: 1,
@@ -96,7 +101,7 @@ function makeController(
       }),
   };
   return new AiGatewayController(
-    new TaskRegistryService([helpQuestion, summarizeConversation]),
+    new TaskRegistryService([openTask, tutorOnlyTask]),
     limits,
     fakeCache,
     fakeUsageLog,
@@ -110,11 +115,8 @@ describe('AiGatewayController', () => {
   it('lists only the tasks the caller may use', () => {
     const controller = makeController();
 
-    expect(controller.tasks(student)).toEqual([{ name: 'help_question' }]);
-    expect(controller.tasks(tutor)).toEqual([
-      { name: 'help_question' },
-      { name: 'summarize_conversation' },
-    ]);
+    expect(controller.tasks(student)).toEqual([{ name: OPEN_TASK }]);
+    expect(controller.tasks(tutor)).toEqual([{ name: OPEN_TASK }, { name: TUTOR_ONLY_TASK }]);
   });
 
   it('runs a known task and returns its result', async () => {
@@ -122,12 +124,12 @@ describe('AiGatewayController', () => {
 
     const result = await controller.chat(
       student,
-      { task: 'help_question', input: { question: 'Can I cancel?' } },
+      { task: OPEN_TASK, input: { question: 'Can I cancel?' } },
       fakeRes(),
     );
 
     expect(result).toEqual({
-      task: 'help_question',
+      task: OPEN_TASK,
       cached: false,
       answer: 'echo: Can I cancel?',
       model: 'stub-model',
@@ -147,7 +149,7 @@ describe('AiGatewayController', () => {
     const controller = makeController();
 
     await expect(
-      controller.chat(student, { task: 'help_question', input: { question: 123 } }, fakeRes()),
+      controller.chat(student, { task: OPEN_TASK, input: { question: 123 } }, fakeRes()),
     ).rejects.toThrow(BadRequestException);
   });
 
@@ -155,7 +157,7 @@ describe('AiGatewayController', () => {
     const controller = makeController();
 
     await expect(
-      controller.chat(student, { task: 'summarize_conversation', input: {} }, fakeRes()),
+      controller.chat(student, { task: TUTOR_ONLY_TASK, input: {} }, fakeRes()),
     ).rejects.toThrow(ForbiddenException);
   });
 
@@ -164,7 +166,7 @@ describe('AiGatewayController', () => {
 
     const result = await controller.chat(
       tutor,
-      { task: 'summarize_conversation', input: { conversationId: 'c1' } },
+      { task: TUTOR_ONLY_TASK, input: { conversationId: 'c1' } },
       fakeRes(),
     );
 
@@ -178,7 +180,7 @@ describe('AiGatewayController', () => {
     const res = fakeRes();
 
     await expect(
-      controller.chat(student, { task: 'help_question', input: { question: 'hi' } }, res),
+      controller.chat(student, { task: OPEN_TASK, input: { question: 'hi' } }, res),
     ).rejects.toThrow(HttpException);
   });
 
@@ -192,7 +194,7 @@ describe('AiGatewayController', () => {
     } as unknown as Response;
 
     await controller
-      .chat(student, { task: 'help_question', input: { question: 'hi' } }, res)
+      .chat(student, { task: OPEN_TASK, input: { question: 'hi' } }, res)
       .catch(() => undefined);
 
     expect(retryAfter).toBe('7');
@@ -204,7 +206,7 @@ describe('AiGatewayController', () => {
     );
 
     await expect(
-      controller.chat(student, { task: 'help_question', input: { question: 'hi' } }, fakeRes()),
+      controller.chat(student, { task: OPEN_TASK, input: { question: 'hi' } }, fakeRes()),
     ).rejects.toThrow(HttpException);
   });
 
@@ -219,7 +221,7 @@ describe('AiGatewayController', () => {
       }),
     );
 
-    await controller.chat(student, { task: 'help_question', input: { question: 'hi' } }, fakeRes());
+    await controller.chat(student, { task: OPEN_TASK, input: { question: 'hi' } }, fakeRes());
 
     expect(added).toBe(2);
   });

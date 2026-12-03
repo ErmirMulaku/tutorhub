@@ -112,7 +112,7 @@ it can't be used to lock the real owner out) and RBAC again.
 
 ## Citations and untrusted content
 
-`search_help_articles` wraps the same RAG retrieval the old `help_question` task used
+`search_help_articles` wraps the help-center RAG retrieval
 (`RetrieverService`, `RAG_MAX_DISTANCE` "I don't know" guard). `ChatTask` assigns each
 retrieved chunk a stable `[n]` (deduped by `articleId#chunkIndex` within one turn) and
 wraps it for the model as:
@@ -140,5 +140,6 @@ student asking the same thing) + the prompt version.
 ## Backwards compatibility
 
 `POST /assistant/chat` (the pre-unification OpenAI-era, now Bedrock-backed, assistant)
-and the generic `help_question`/`summarize_conversation` tasks on `/ai/chat` are
-untouched and keep working on their existing contracts — see `docs/API.md`.
+is untouched and keeps working on its existing contract — see `docs/API.md`. The
+earlier `help_question` and `summarize_conversation` tasks were removed; `chat` (with
+the `search_help_articles` tool) is the only task on `/ai/chat`.

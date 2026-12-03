@@ -16,9 +16,9 @@ export interface HelpArticleChunk {
 }
 
 /**
- * Read-only tool wrapping the existing RAG retrieval (the old `help_question`
- * task's retrieval step) — same `RAG_MAX_DISTANCE` "I don't know" guard, now
- * exposed to the model as a tool instead of being hard-wired into one task.
+ * Read-only tool wrapping the help-center RAG retrieval (`RetrieverService`),
+ * with a `RAG_MAX_DISTANCE` "I don't know" guard: a too-distant best match
+ * returns no result rather than a guess.
  */
 @Injectable()
 export class HelpArticlesTool implements ToolDefinition {

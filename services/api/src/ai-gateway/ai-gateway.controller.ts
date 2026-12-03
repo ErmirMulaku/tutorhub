@@ -150,7 +150,7 @@ export class AiGatewayController {
     );
     // `cacheable === false` opts a task out (e.g. a tool wrote user-specific
     // data, or a write action is pending confirmation) — absent means
-    // cacheable, so help_question/summarize_conversation are unaffected.
+    // cacheable.
     if (cacheKey !== null && cacheTtl !== null && result.cacheable !== false) {
       await this.cache.set(cacheKey, result, cacheTtl);
     }

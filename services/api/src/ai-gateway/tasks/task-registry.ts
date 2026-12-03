@@ -3,7 +3,7 @@ import type { PrincipalKind } from '../../auth/auth-user.js';
 import type { Principal } from '../auth/principal.js';
 import type { StreamToken } from '../llm/llm-client.js';
 
-export type TaskName = 'help_question' | 'summarize_conversation' | 'chat';
+export type TaskName = 'chat';
 
 export interface TaskUsage {
   inputTokens: number;
@@ -31,8 +31,7 @@ export interface TaskResult {
   /**
    * Tasks that call tools set this. `false` means "don't cache this result"
    * (e.g. a tool wrote user-specific data, or a write action is pending
-   * confirmation) — absent is treated as cacheable, so `help_question` and
-   * `summarize_conversation` keep their exact existing caching behavior.
+   * confirmation) — absent is treated as cacheable.
    */
   cacheable?: boolean;
   /** Tool names invoked this turn, for transparency and tests. */
@@ -47,7 +46,7 @@ export interface TaskResult {
  * tools (like the unified `chat` task) also reports tool-execution status so
  * the SSE controller can forward the documented `tool_call` / `tool_result` /
  * `confirmation_required` / `citations` events. Purely additive: a task that
- * never yields these (help_question, summarize_conversation) is unaffected.
+ * never yields these is unaffected.
  */
 export type ToolStatusEvent =
   | { kind: 'tool_call'; name: string }
