@@ -114,7 +114,7 @@ describe('AI tool endpoints (e2e)', () => {
     bookingAId = bookingA?.id ?? '';
     bookingBId = bookingB?.id ?? '';
 
-    const login = async (path: string, email: string): Promise<string> => {
+    const login = async (path: string, email: string | null): Promise<string> => {
       const res = await http().post(path).send({ email }).expect(200);
       return (res.body as { accessToken: string }).accessToken;
     };
