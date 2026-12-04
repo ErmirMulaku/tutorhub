@@ -10,10 +10,13 @@ import type { ToolSpec } from '../ai-gateway/llm/llm-client.js';
 export const TOOLS: ToolSpec[] = [
   {
     name: 'searchTutors',
-    description: 'Find tutors, optionally filtered by subject (substring) and/or level.',
+    description:
+      'Find tutors, optionally filtered by name, subject (substring) and/or level. ' +
+      'Use name when the user mentions a tutor by name.',
     inputSchema: {
       type: 'object',
       properties: {
+        name: { type: 'string', description: 'Tutor name or part of it, e.g. "Lena".' },
         subject: { type: 'string', description: 'Subject name or fragment, e.g. "math".' },
         level: { type: 'string', enum: ['BEGINNER', 'INTERMEDIATE', 'ADVANCED'] },
         limit: { type: 'integer', minimum: 1, maximum: 10 },
@@ -104,6 +107,7 @@ export class ToolDispatcher {
   private async searchTutors(args: Record<string, unknown>): Promise<unknown> {
     const limit = typeof args['limit'] === 'number' ? Math.min(10, Math.max(1, args['limit'])) : 5;
     const page = await this.tutors.findPage({
+      name: asString(args, 'name') ?? null,
       subject: asString(args, 'subject') ?? null,
       level: asLevel(args['level']) ?? null,
       limit,

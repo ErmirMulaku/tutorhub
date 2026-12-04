@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import type { Tutor } from '../../generated/prisma/client.js';
 import type { AvailabilityService } from '../../availability/availability.service.js';
 import type { BookingService } from '../../bookings/booking.service.js';
-import type { TutorsService } from '../../tutors/tutors.service.js';
+import type { TutorPageFilter, TutorsService } from '../../tutors/tutors.service.js';
 import { ToolDispatcher } from '../assistant.tools.js';
 
 /** Minimal hand-rolled stubs — the dispatcher only needs a few methods. */
@@ -47,6 +47,22 @@ describe('ToolDispatcher', () => {
       total: 1,
       tutors: [{ id: 't1', name: 'Ada', hourlyCents: 3000, timezone: 'UTC' }],
     });
+  });
+
+  it('searchTutors passes a name filter through to TutorsService', async () => {
+    let received: TutorPageFilter | null = null;
+    const dispatcher = makeDispatcher({
+      tutors: {
+        findPage: (filter) => {
+          received = filter;
+          return Promise.resolve({ total: 0, items: [] });
+        },
+      },
+    });
+
+    await dispatcher.execute('searchTutors', JSON.stringify({ name: 'Lena' }), 's1');
+
+    expect(received).toMatchObject({ name: 'Lena', subject: null });
   });
 
   it('bookLesson forwards parsed args and the student id to BookingService', async () => {

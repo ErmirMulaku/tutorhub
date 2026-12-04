@@ -22,6 +22,8 @@ export interface TutorPageFilter {
   subject?: string | null;
   /** Free-text search across name, headline and subject names. */
   query?: string | null;
+  /** Tutor name search (case-insensitive substring). */
+  name?: string | null;
   level?: Level | null;
   /** Upper price bound in whole currency units (e.g. 60 → 6000 cents). */
   maxPrice?: number | null;
@@ -74,6 +76,9 @@ export class TutorsService {
     // "Publish", which flips this flag.
     const and: Prisma.TutorWhereInput[] = [{ isActive: true }];
     if (Object.keys(some).length > 0) and.push({ subjects: { some } });
+    if (filter.name != null && filter.name !== '') {
+      and.push({ name: { contains: filter.name, mode: 'insensitive' } });
+    }
     if (filter.maxPrice != null) and.push({ hourlyCents: { lte: filter.maxPrice * 100 } });
     if (filter.query != null && filter.query !== '') {
       const q = filter.query;
