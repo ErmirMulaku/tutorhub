@@ -137,6 +137,24 @@ describe('ChatTask', () => {
     expect(studentPrompt).not.toContain(student.id);
   });
 
+  it("tells the model it can only show the user's own data, for students and tutors", async () => {
+    const router = new ScriptedRouter();
+    router.script = [{ text: 'Hi!' }, { text: 'Hi!' }];
+    const task = makeTask(router, [helpTool([])]);
+
+    await drain(task, [{ role: 'user', content: "show me Sara's lessons" }], student);
+    await drain(task, [{ role: 'user', content: "show me Sara's lessons" }], tutor);
+
+    for (const call of router.calls) {
+      expect(call.system).toContain(
+        "You can only see the current user's own lessons, bookings and account data. If they " +
+          "ask about another person's, say clearly that you can only show their own, and only " +
+          'then offer to show theirs.',
+      );
+    }
+    expect(router.calls).toHaveLength(2);
+  });
+
   it('answers directly with no tool call', async () => {
     const router = new ScriptedRouter();
     router.script = [{ text: 'Hi there!' }];
