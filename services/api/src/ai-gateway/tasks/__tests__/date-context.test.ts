@@ -19,7 +19,7 @@ describe('dateContext', () => {
     const days = upcomingDays(dateContext(friday));
     expect(days).toHaveLength(14);
     expect(days[0]).toBe('Saturday 2026-12-05');
-    // "next Wednesday" from a Friday is the 9th — the agent once proposed Friday the 11th.
+    // The agent once proposed Friday the 11th for a Wednesday request.
     expect(days).toContain('Wednesday 2026-12-09');
     expect(days).toContain('Friday 2026-12-11');
     expect(days[13]).toBe('Friday 2026-12-18');
@@ -38,5 +38,13 @@ describe('dateContext', () => {
 
   it('tells the model to look weekdays up instead of calculating them', () => {
     expect(dateContext(friday)).toContain('never work out a weekday yourself');
+  });
+
+  it('defines "next <weekday>" as the week after the first such day', () => {
+    // On Friday 4 Dec: "Wednesday" is the 9th, "next Wednesday" the 16th — how users say it.
+    expect(dateContext(friday)).toContain(
+      '"<Weekday>" means the first such day after today; "next <weekday>" means the one a week ' +
+        'after that.',
+    );
   });
 });

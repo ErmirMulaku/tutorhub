@@ -24,7 +24,7 @@ export function dateContext(now: Date): string {
     `Today is ${weekdayOf(now)}, ${isoDay(now)} (timezone: UTC).`,
     `The next ${String(DAYS_AHEAD)} days are: ${upcoming.join(', ')}.`,
     'Resolve relative dates ("tomorrow", "Monday", "next Wednesday") to YYYY-MM-DD using only ' +
-      'this list — never work out a weekday yourself. "<Weekday>" and "next <weekday>" mean the ' +
-      'first such day after today.',
+      'this list — never work out a weekday yourself. "<Weekday>" means the first such day after ' +
+      'today; "next <weekday>" means the one a week after that.',
   ].join(' ');
 }
