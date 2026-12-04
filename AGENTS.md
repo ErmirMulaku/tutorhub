@@ -6,8 +6,8 @@
 
 # AI-Augmented Workflow
 
-This project is built with an **AI-augmented engineering workflow**: AI agents (Claude Code,
-Cursor, GitHub Copilot) handle the mechanical work so I can move faster, while I stay fully
+This project is built with an **AI-augmented engineering workflow**: AI tools (Claude Code and
+GitHub Copilot) handle the mechanical work so I can move faster, while I stay fully
 accountable — as a senior engineer — for the architecture, correctness, and security of every
 line that ships. AI is a **force multiplier for delivery**, not an unreviewed code source.
 
@@ -27,6 +27,37 @@ This file documents how I work with AI and, crucially, **how I verify what it pr
 - **Implementation from a spec** — I hand the agent the relevant `SPEC.md` section; it drafts; I review and refine.
 - **Refactoring & tests** — generating edge-case tests (e.g. the slot-engine timezone cases), then I verify they actually assert the right behavior.
 - **Docs** — first drafts of READMEs / API docs, which I correct for accuracy.
+
+## How AI-written code is verified
+
+AI-written code goes through the same gates as my own, in this order. Each layer catches what the
+one before it can miss.
+
+1. **While Claude Code edits** (hooks in `.claude/settings.json`): after every `.ts`/`.tsx` edit,
+   ESLint runs on the file and the owning Nx project is typechecked; errors go straight back to
+   Claude to fix. Reading or editing `.env` files is blocked (`.env.example` is allowed).
+2. **How the code is written** (skills in `.claude/skills/`): `tdd` — a failing test first, seen
+   to fail, then the code; `ai-gateway-change` — the tool permission contract, write
+   confirmations, prompt-injection rules, and which evals to update and run;
+   `angular-dashboard` — the dashboard's conventions.
+3. **Before a commit or PR**: `/review-security` runs the read-only `security-reviewer` subagent
+   on the diff (auth and role bypass, write tools without confirmation, prompt injection,
+   secrets, PII in logs, validation); `test-writer` fills missing tests without touching
+   production code; then the checklist below.
+4. **CI** (`.github/workflows/ci.yml`): lint, typecheck, unit tests and build for every project,
+   API e2e tests against Postgres and Redpanda, and the marketplace/dashboard Cypress and
+   Lighthouse jobs. Nothing merges red.
+5. **AI behaviour** (`services/api/evals/`, `docs/ai-evaluation.md`): changes to prompts or AI
+   tools run `npm run eval:chat` (and `eval:compare` for the multi-agent tasks) — code checks plus
+   an LLM judge; any safety failure fails the run. Also runnable on demand in GitHub Actions
+   (`ai-eval.yml`).
+6. **Me**: I read every changed line, run the behaviour, and decide whether it merges. Agents never
+   merge; a global hook blocks commits, merges and pushes to protected branches.
+
+**Limits, stated honestly:** layers 1–3 only exist inside Claude Code. Copilot suggestions don't go
+through the hooks, skills or subagents, so for those CI (4), the evals (5) and my review (6) are
+the real safety net. The `.env` hook covers Claude's file tools, not shell commands. A
+`security-reviewer` report is an extra pair of eyes, not a guarantee.
 
 ## Verification checklist (run before every commit)
 
@@ -55,8 +86,15 @@ This file documents how I work with AI and, crucially, **how I verify what it pr
 
 ## Tooling
 
-- **Claude Code** — multi-file implementation from spec, refactors, tests.
-- **Cursor / Copilot** — inline completions and quick edits.
+- **Claude Code** — multi-file implementation from spec, refactors, tests, reviews, evals.
+- **GitHub Copilot** — inline completions and quick edits in the editor.
+- **The repo's Claude Code setup** (`.claude/`, committed; personal `settings.local.json` is
+  git-ignored):
+  - Skills: `tdd`, `ai-gateway-change`, `angular-dashboard`.
+  - Subagents: `security-reviewer` (read-only), `test-writer` (test files only).
+  - Commands: `/review-security [base]`, `/implement-issue <n>` (plan → my OK → test-first build →
+    verify → PR with a test plan; never merges).
+  - Hooks: lint + typecheck after `.ts` edits, `.env` files blocked.
 - Each phase started from one scoped build prompt; what was built and **how it was verified** is
   recorded per phase in the Phase log below for traceability.
 
