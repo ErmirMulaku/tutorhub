@@ -48,6 +48,14 @@ export interface AgentLoopOptions {
   allowedWriteTool?: string;
   /** Called with each read tool's result, e.g. for a later fact check. */
   onToolResult?: (name: string, args: Record<string, unknown>, result: unknown) => void;
+  /**
+   * Only these tools are offered, and any other tool call is refused — so a
+   * specialist agent never sees another agent's tools. The caller's role is
+   * still checked on top (a tool the role may not use stays unavailable).
+   */
+  allowedTools?: string[];
+  /** Replaces chat's general system prompt with a focused one (multi_agent). */
+  systemPrompt?: string;
 }
 
 function systemPrompt(now: Date, kind: PrincipalKind): string {
@@ -155,10 +163,13 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
     const maxIterations = options.maxIterations ?? MAX_ITERATIONS;
     const writeAllowed = (name: string): boolean =>
       options.allowedWriteTool === undefined || options.allowedWriteTool === name;
+    const toolAllowed = (name: string): boolean =>
+      options.allowedTools === undefined || options.allowedTools.includes(name);
+    const basePrompt = options.systemPrompt ?? systemPrompt(now, ctx.principal.kind);
     const system =
       options.extraInstructions === undefined
-        ? systemPrompt(now, ctx.principal.kind)
-        : `${systemPrompt(now, ctx.principal.kind)}\n\n${options.extraInstructions}`;
+        ? basePrompt
+        : `${basePrompt}\n\n${options.extraInstructions}`;
 
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (Date.now() - startedAt > TIME_BUDGET_MS) {
@@ -175,6 +186,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
 
       const availableTools = this.toolRegistry
         .listFor(ctx.principal)
+        .filter((tool) => toolAllowed(tool.name))
         .filter((tool) => tool.kind !== 'write' || (writeToolsAllowed && writeAllowed(tool.name)))
         .map((tool) => ({
           name: tool.name,
@@ -238,6 +250,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
         const outcome = yield* this.runOneTool(ctx, toolUse, {
           writeToolsAllowed,
           writeAllowed,
+          toolAllowed,
           sourcesByChunk,
           onToolResult: options.onToolResult,
         });
@@ -271,6 +284,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
     state: {
       writeToolsAllowed: boolean;
       writeAllowed: (name: string) => boolean;
+      toolAllowed: (name: string) => boolean;
       sourcesByChunk: Map<string, TaskSource>;
       onToolResult: AgentLoopOptions['onToolResult'];
     },
@@ -284,6 +298,14 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
     }
   > {
     const tool = this.toolRegistry.get(toolUse.name);
+    if (tool !== undefined && !state.toolAllowed(tool.name)) {
+      // Asked for a tool this agent wasn't given (e.g. the help agent calling bookLesson).
+      return {
+        content: JSON.stringify({ error: `${tool.name} is not available to this agent.` }),
+        isError: true,
+        used: false,
+      };
+    }
     if (tool === undefined) {
       this.logger.warn(`Model requested an unknown tool: ${toolUse.name}`);
       return {

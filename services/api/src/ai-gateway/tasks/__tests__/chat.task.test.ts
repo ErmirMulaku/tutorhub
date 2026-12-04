@@ -425,6 +425,38 @@ describe('ChatTask', () => {
       expect(result.toolsUsed).toEqual([]);
     });
 
+    it('allowedTools offers only those tools and refuses any other call', async () => {
+      let executed = false;
+      const book: ToolDefinition = {
+        ...bookLessonTool,
+        execute: () => {
+          executed = true;
+          return Promise.resolve({});
+        },
+      };
+      const router = new ScriptedRouter();
+      router.script = [
+        { toolUses: [{ id: 'c1', name: 'bookLesson', input: { tutorId: 't1' } }] },
+        { text: 'I can only search the help center.' },
+      ];
+      const result = await runWith(router, [helpTool([]), book], {
+        allowedTools: ['search_help_articles'],
+      });
+
+      expect(router.calls[0]?.tools?.map((t) => t.name)).toEqual(['search_help_articles']);
+      expect(result.confirmation).toBeUndefined();
+      expect(result.toolsUsed).toEqual([]);
+      expect(executed).toBe(false);
+    });
+
+    it('systemPrompt replaces the general prompt', async () => {
+      const router = new ScriptedRouter();
+      router.script = [{ text: 'Hi.' }];
+      await runWith(router, [helpTool([])], { systemPrompt: 'FOCUSED HELP AGENT PROMPT' });
+
+      expect(router.calls[0]?.system).toBe('FOCUSED HELP AGENT PROMPT');
+    });
+
     it('maxIterations raises the number of model turns allowed', async () => {
       const router = new ScriptedRouter();
       router.script = [
