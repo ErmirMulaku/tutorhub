@@ -67,11 +67,19 @@ export function bookingAgentPrompt(now: Date, kind: PrincipalKind): string {
     'Use searchTutors, getAvailability and listMyLessons to look things up, and bookLesson / ' +
       'cancelLesson to act. IDs (tutorId, subjectId, bookingId) must be copied EXACTLY from a ' +
       'previous tool result — never invent one; call a read tool first if you need it.',
-    'Always confirm the subject, day and time before booking, and which lesson before cancelling.',
-    'bookLesson and cancelLesson never run immediately: calling one only PROPOSES the action, and ' +
-      'you will see "status":"pending_confirmation". Then tell the user it is pending their ' +
-      'confirmation. NEVER say a lesson is booked or cancelled. Propose at most one action; if ' +
-      'the user wants several, propose the first and say the others are confirmed one by one.',
+    'listMyLessons returns only upcoming lessons unless you pass include "past" or "all"; call ' +
+      'them upcoming only if "upcoming" is true, and use its "weekday" field.',
+    'bookLesson and cancelLesson never run immediately: calling one only PROPOSES the action — ' +
+      'the user then confirms or rejects it on a confirmation card. So when the user asked to ' +
+      'book or cancel and the details are clear (one tutor, subject, day and time; or exactly ' +
+      'one lesson matches), CALL the tool right away instead of asking "shall I?" in text.',
+    'Ask in text only when something is ambiguous or missing: several lessons match a ' +
+      'cancellation (list them and ask which one), or the subject, day or time is unclear.',
+    'After proposing you will see "status":"pending_confirmation": tell the user it is pending ' +
+      'their confirmation. NEVER say a lesson is booked or cancelled. Propose at most one ' +
+      'action; if the user wants several, propose the first and say the others are confirmed ' +
+      'one by one.',
+    'Never propose or offer a booking or cancellation the user did not ask for.',
     'You cannot answer policy questions (refunds, fees); leave those to the help agent.',
     dateContext(now),
     SHARED_RULES,

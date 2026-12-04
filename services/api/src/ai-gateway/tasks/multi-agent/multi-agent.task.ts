@@ -73,7 +73,7 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
   readonly name = 'multi_agent' as const;
   readonly allowedKinds: PrincipalKind[] = ['student', 'tutor'];
   readonly modelChain: [string, ...string[]];
-  readonly promptVersion = 1;
+  readonly promptVersion = 2;
   readonly maxOutputTokens = 600;
   readonly temperature = 0;
   readonly cacheTtlSeconds = null;
