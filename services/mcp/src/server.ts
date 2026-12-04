@@ -20,7 +20,8 @@ export function errorText(err: unknown): string {
     case 403:
       return `Not allowed: ${err.message}`;
     case 404:
-      return `Unknown tool: ${err.message}`;
+      // The API's message already names the tool ("Unknown tool: X").
+      return err.message;
     case 429:
       return err.retryAfterSec === undefined
         ? 'Rate limit reached. Try again in a minute.'

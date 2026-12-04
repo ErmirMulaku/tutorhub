@@ -136,6 +136,15 @@ describe('TutorHub MCP server', () => {
     },
   );
 
+  it("shows the API's 404 message once, without repeating it", async () => {
+    const { fetch } = fakeApi(() => json(404, { message: 'Unknown tool: deleteEverything' }));
+    const client = await connect(fetch);
+
+    const result = await client.callTool({ name: 'deleteEverything', arguments: {} });
+
+    expect(textOf(result)).toBe('Unknown tool: deleteEverything');
+  });
+
   it('says so clearly when the API is unreachable', async () => {
     const client = await connect(() => Promise.reject(new TypeError('fetch failed')));
 
