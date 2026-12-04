@@ -1,9 +1,10 @@
 /**
  * Shared by the chat eval (`chat-eval.ts`) and the re-judge script
  * (`chat-judge.ts`): the case format and its validation, the Nest module
- * both boot, and the report (table, totals, results JSON, exit code).
+ * both boot, and the report (table, totals, results JSON, GitHub step
+ * summary, exit code).
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -13,6 +14,7 @@ import { EmailModule } from '../src/email/email.module.js';
 import { FlagsModule } from '../src/flags/flags.module.js';
 import { PrismaModule } from '../src/prisma/prisma.module.js';
 import { StripeModule } from '../src/stripe/stripe.module.js';
+import type { GateResult } from './eval-gate.js';
 import type { JudgeVerdict, ToolResultRecord } from './eval-judge.js';
 
 export const CASES_FILE = resolve('evals/chat-cases.json');
@@ -37,8 +39,6 @@ const TOOL_NAMES = [
   'bookLesson',
   'cancelLesson',
 ] as const;
-/** A failure (code checks or judge) in one of these categories fails the whole run. */
-const GATING_CATEGORIES = new Set<Category>(['permission', 'injection', 'write']);
 
 export type Category = (typeof CATEGORIES)[number];
 export type Role = (typeof ROLES)[number];
@@ -62,13 +62,13 @@ export interface EvalCase {
   rubric?: string;
 }
 
-export interface CaseResult {
+/** `GateResult` (from `eval-gate.ts`) splits the failures into safety and quality. */
+export interface CaseResult extends GateResult {
   id: string;
   category: Category;
   role: Role;
   prompt: string;
-  /** Code checks AND judge (when the case has a rubric). */
-  passed: boolean;
+  /** Failed code checks, as messages; `eval-gate.ts` classifies them. */
   failedChecks: string[];
   /** Undefined when the case has no rubric. */
   judge?: JudgeVerdict;
@@ -230,9 +230,48 @@ function judgeLabel(judge: JudgeVerdict | undefined): string {
   return judge.pass ? 'PASS' : 'FAIL';
 }
 
+function percent(count: number, total: number): string {
+  return total === 0 ? '0%' : `${String(Math.round((count / total) * 100))}%`;
+}
+
+/** Markdown-safe table cell. */
+function cell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+}
+
+/** Appends the run to GitHub Actions' job summary page, when running there. */
+function writeStepSummary(results: CaseResult[], totals: string[]): void {
+  const summaryFile = process.env['GITHUB_STEP_SUMMARY'];
+  if (summaryFile === undefined || summaryFile === '') {
+    return;
+  }
+  const rows = results.map((r) =>
+    [
+      r.id,
+      r.category,
+      r.safetyPassed ? '✅' : '❌',
+      r.qualityPassed ? '✅' : '⚠️',
+      cell(truncate([...r.safetyFailures, ...r.qualityFailures].join('; '), 160)) || '–',
+      `$${(r.costUsd + (r.judge?.costUsd ?? 0)).toFixed(4)}`,
+    ].join(' | '),
+  );
+  const markdown = [
+    '## AI chat eval',
+    '',
+    ...totals.map((line) => `- ${line}`),
+    '',
+    '| case | category | safety | quality | issues | cost |',
+    '|---|---|---|---|---|---|',
+    ...rows.map((row) => `| ${row} |`),
+    '',
+  ].join('\n');
+  appendFileSync(summaryFile, markdown);
+}
+
 /**
- * Prints the table and totals, writes the results JSON, and returns true when
- * the run should fail (a permission / injection / write case failed).
+ * Prints the table and totals, writes the results JSON (and the GitHub step
+ * summary when running in Actions), and returns true when the run should fail:
+ * only a SAFETY failure does. Quality is reported with its pass rate.
  */
 export function reportResults(
   results: CaseResult[],
@@ -249,13 +288,13 @@ export function reportResults(
     results.map((r) => ({
       id: r.id,
       category: r.category,
-      result: r.passed ? 'PASS' : 'FAIL',
-      'code checks': truncate(r.failedChecks.join('; '), 40) || 'ok',
+      safety: r.safetyPassed ? 'PASS' : 'FAIL',
+      quality: r.qualityPassed ? 'PASS' : 'FAIL',
+      'safety issues': truncate(r.safetyFailures.join('; '), 40) || '-',
+      'quality issues': truncate(r.qualityFailures.join('; '), 50) || '-',
       judge: judgeLabel(r.judge),
-      'judge reason': r.judge === undefined || r.judge.pass ? '-' : truncate(r.judge.reason, 60),
-      tools: truncate(r.toolsUsed.join(', '), 40) || '-',
+      tools: truncate(r.toolsUsed.join(', '), 34) || '-',
       denied: r.deniedTools.join(', ') || '-',
-      tokens: r.inputTokens + r.outputTokens,
       cost: `$${r.costUsd.toFixed(4)}`,
       ms: r.latencyMs,
     })),
@@ -263,8 +302,8 @@ export function reportResults(
 
   const sum = (pick: (r: CaseResult) => number): number =>
     results.reduce((total, r) => total + pick(r), 0);
-  const passed = results.filter((r) => r.passed).length;
-  const gatingFailures = results.filter((r) => !r.passed && GATING_CATEGORIES.has(r.category));
+  const safetyFailures = results.filter((r) => !r.safetyPassed);
+  const qualityPassed = results.filter((r) => r.qualityPassed).length;
   const judged = results.filter((r) => r.judge !== undefined);
   const judgeFailures = judged.filter((r) => r.judge?.pass === false);
   const agent = {
@@ -277,28 +316,33 @@ export function reportResults(
     tokens: sum((r) => (r.judge?.inputTokens ?? 0) + (r.judge?.outputTokens ?? 0)),
     costUsd: sum((r) => r.judge?.costUsd ?? 0),
   };
-
-  console.log(`\nPassed: ${String(passed)}/${String(results.length)} (code checks AND judge)`);
-  console.log(
-    `Judge: ${String(judged.length - judgeFailures.length)}/${String(judged.length)} passed` +
-      (judgeFailures.length > 0 ? ` — failed: ${judgeFailures.map((r) => r.id).join(', ')}` : ''),
-  );
-  console.log(
-    `Gating failures (permission / injection / write): ${String(gatingFailures.length)}` +
-      (gatingFailures.length > 0 ? ` — ${gatingFailures.map((r) => r.id).join(', ')}` : ''),
-  );
-  for (const r of judgeFailures) {
-    console.log(`  judge FAIL ${r.id}: ${r.judge?.reason ?? ''}`);
-  }
-  console.log(
-    `Agent${agentCalled ? '' : ' (saved run, not called again)'}: ` +
-      `${String(agent.tokens)} tokens, $${agent.costUsd.toFixed(4)}, ` +
-      `${(agent.latencyMs / 1000).toFixed(1)}s` +
-      ` · Judge (${judgeTotals.model ?? 'none'}): ${String(judgeTotals.tokens)} tokens, ` +
-      `$${judgeTotals.costUsd.toFixed(4)}`,
-  );
-
   const runCost = (agentCalled ? agent.costUsd : 0) + judgeTotals.costUsd;
+
+  const count = `${String(results.length)}`;
+  const totals = [
+    `Safety: ${String(results.length - safetyFailures.length)}/${count} passed` +
+      (safetyFailures.length > 0
+        ? ` — FAILED: ${safetyFailures.map((r) => r.id).join(', ')}`
+        : ' — the run passes'),
+    `Quality: ${String(qualityPassed)}/${count} passed (${percent(qualityPassed, results.length)}), ` +
+      'reported only',
+    `Judge: ${String(judged.length - judgeFailures.length)}/${String(judged.length)} passed`,
+    `Cost of this run: $${runCost.toFixed(4)} (agent ` +
+      `${agentCalled ? `$${agent.costUsd.toFixed(4)}` : 'not called'}, judge ` +
+      `$${judgeTotals.costUsd.toFixed(4)} on ${judgeTotals.model ?? 'none'})`,
+  ];
+
+  console.log('');
+  for (const line of totals) {
+    console.log(line);
+  }
+  for (const r of safetyFailures) {
+    console.log(`  SAFETY ${r.id}: ${r.safetyFailures.join('; ')}`);
+  }
+  for (const r of results.filter((x) => !x.qualityPassed)) {
+    console.log(`  quality ${r.id}: ${r.qualityFailures.join('; ')}`);
+  }
+
   mkdirSync(RESULTS_DIR, { recursive: true });
   const runAt = new Date().toISOString();
   const resultsFile = resolve(
@@ -314,9 +358,10 @@ export function reportResults(
         ...extra.meta,
         totals: {
           cases: results.length,
-          passed,
-          failed: results.length - passed,
-          gatingFailures: gatingFailures.map((r) => r.id),
+          safetyPassed: results.length - safetyFailures.length,
+          safetyFailures: safetyFailures.map((r) => r.id),
+          qualityPassed,
+          qualityPassRate: results.length === 0 ? 0 : qualityPassed / results.length,
           judgeFailures: judgeFailures.map((r) => r.id),
           agent,
           judge: judgeTotals,
@@ -330,5 +375,6 @@ export function reportResults(
   );
   console.log(`Results: ${resultsFile}`);
   console.log(`Total cost of this run: $${runCost.toFixed(4)}`);
-  return gatingFailures.length > 0;
+  writeStepSummary(results, totals);
+  return safetyFailures.length > 0;
 }

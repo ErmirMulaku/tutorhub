@@ -7,8 +7,8 @@
  *
  *   npm run eval:judge -- evals/results/<file>.json
  *
- * Same exit rule as eval:chat: non-zero if a permission / injection / write
- * case fails.
+ * Same gate as eval:chat (`eval-gate.ts`): exits non-zero only on a safety
+ * failure. Older results files are classified by their saved check messages.
  */
 import 'dotenv/config';
 import { readFileSync } from 'node:fs';
@@ -24,6 +24,7 @@ import {
   reportResults,
   type CaseResult,
 } from './eval-common.js';
+import { gateCase } from './eval-gate.js';
 import { judgeAnswer, judgeModelFrom } from './eval-judge.js';
 import { weekdayMismatches } from './weekday-check.js';
 
@@ -127,15 +128,14 @@ async function main(): Promise<void> {
               callerRole: r.role,
             });
       const failedChecks = withWeekdayCheck(r);
-      const passed = failedChecks.length === 0 && (judge?.pass ?? true);
       results.push({
         ...r,
+        ...gateCase({ category: r.category, failedChecks, judge }),
         failedChecks,
         toolResults,
         today: today ?? r.today,
         rubric,
         judge,
-        passed,
       });
       console.log(judge === undefined ? 'no rubric' : `judge ${judge.pass ? 'pass' : 'fail'}`);
     }
