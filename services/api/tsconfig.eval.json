@@ -6,5 +6,10 @@
     "outDir": "./dist-eval",
     "rootDir": "."
   },
-  "include": ["src/**/*.ts", "scripts/chat-eval.ts", "scripts/chat-judge.ts"]
+  "include": [
+    "src/**/*.ts",
+    "scripts/chat-eval.ts",
+    "scripts/chat-judge.ts",
+    "scripts/plan-eval.ts"
+  ]
 }
