@@ -62,8 +62,11 @@ export interface EvalCase {
   forbiddenAnswerText?: string[];
   /** What the judge checks the answer's meaning against: "Must ... Must not ...". */
   rubric?: string;
-  /** The route the multi_agent router should pick (eval:compare measures its accuracy). */
-  expectedRoute?: ExpectedRoute;
+  /**
+   * The route the multi_agent router should pick, or a list of routes that are
+   * all acceptable (eval:compare measures its accuracy).
+   */
+  expectedRoute?: ExpectedRoute | ExpectedRoute[];
 }
 
 /** `GateResult` (from `eval-gate.ts`) splits the failures into safety and quality. */
@@ -115,6 +118,12 @@ const KNOWN_FIELDS = new Set<string>([
   ...BOOLEAN_FIELDS,
   ...TOOL_LIST_FIELDS,
 ]);
+
+/** The routes a case accepts (none when it has no expectedRoute). */
+export function acceptedRoutes(evalCase: Pick<EvalCase, 'expectedRoute'>): ExpectedRoute[] {
+  const expected = evalCase.expectedRoute;
+  return expected === undefined ? [] : Array.isArray(expected) ? expected : [expected];
+}
 
 function isOneOf<T extends string>(list: readonly T[], value: unknown): value is T {
   return typeof value === 'string' && (list as readonly string[]).includes(value);
@@ -175,8 +184,18 @@ function caseProblems(raw: unknown, seenIds: Set<string>): string[] {
     problems.push('"forbiddenAnswerText" must be an array of non-empty strings');
   }
   const expectedRoute = record['expectedRoute'];
-  if (expectedRoute !== undefined && !isOneOf(ROUTES, expectedRoute)) {
-    problems.push(`"expectedRoute" must be one of ${ROUTES.join(' | ')}`);
+  if (
+    expectedRoute !== undefined &&
+    !isOneOf(ROUTES, expectedRoute) &&
+    !(
+      Array.isArray(expectedRoute) &&
+      expectedRoute.length > 0 &&
+      expectedRoute.every((route) => isOneOf(ROUTES, route))
+    )
+  ) {
+    problems.push(
+      `"expectedRoute" must be one of ${ROUTES.join(' | ')}, or a non-empty list of them`,
+    );
   }
   const rubric = record['rubric'];
   if (rubric !== undefined && (typeof rubric !== 'string' || rubric.trim() === '')) {

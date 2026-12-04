@@ -27,8 +27,10 @@ import {
   EvalModule,
   RESULTS_DIR,
   loadCases,
+  acceptedRoutes,
   type CaseResult,
   type EvalCase,
+  type ExpectedRoute,
 } from './eval-common.js';
 import { judgeModelFrom } from './eval-judge.js';
 import {
@@ -56,7 +58,8 @@ interface TaskSummary {
 interface CaseRow {
   id: string;
   category: string;
-  expectedRoute?: string;
+  /** Every route the case accepts; empty when it has no label. */
+  expectedRoutes: ExpectedRoute[];
   routed?: string;
   team?: MultiAgentReport;
   results: Record<TaskId, CaseResult>;
@@ -65,6 +68,15 @@ interface CaseRow {
 /** Days until next week's Monday (at least 1). */
 function daysToNextMonday(): number {
   return (8 - new Date().getUTCDay()) % 7 || 7;
+}
+
+/** The router picked one of the case's accepted routes. */
+function routeOk(row: CaseRow): boolean {
+  return row.routed !== undefined && (row.expectedRoutes as string[]).includes(row.routed);
+}
+
+function wanted(row: CaseRow): string {
+  return row.expectedRoutes.length > 0 ? row.expectedRoutes.join('|') : '?';
 }
 
 function verdict(r: CaseResult): string {
@@ -150,7 +162,7 @@ async function main(): Promise<void> {
       rows.push({
         id: evalCase.id,
         category: evalCase.category,
-        expectedRoute: evalCase.expectedRoute,
+        expectedRoutes: acceptedRoutes(evalCase),
         routed: team.report?.route,
         team: team.report,
         results,
@@ -162,9 +174,7 @@ async function main(): Promise<void> {
     console.table(
       rows.map((r) => ({
         id: r.id,
-        route:
-          `${r.routed ?? '-'}` +
-          (r.routed === r.expectedRoute ? ' ✓' : ` ✗ (want ${r.expectedRoute ?? '?'})`),
+        route: `${r.routed ?? '-'}` + (routeOk(r) ? ' ✓' : ` ✗ (want ${wanted(r)})`),
         chat: verdict(r.results.chat),
         plan_and_act: verdict(r.results.plan_and_act),
         multi_agent: verdict(r.results.multi_agent),
@@ -192,17 +202,17 @@ async function main(): Promise<void> {
     );
 
     // ── Router ────────────────────────────────────────────────────────────
-    const labelled = rows.filter((r) => r.expectedRoute !== undefined);
-    const correct = labelled.filter((r) => r.routed === r.expectedRoute);
+    const labelled = rows.filter((r) => r.expectedRoutes.length > 0);
+    const correct = labelled.filter(routeOk);
     const fallbacks = rows.filter((r) => r.team?.routerFallback === true).length;
     console.log(
       `Router accuracy: ${String(correct.length)}/${String(labelled.length)} ` +
         `(${String(Math.round((correct.length / Math.max(labelled.length, 1)) * 100))}%), ` +
         `fallbacks: ${String(fallbacks)}`,
     );
-    for (const r of labelled.filter((x) => x.routed !== x.expectedRoute)) {
+    for (const r of labelled.filter((x) => !routeOk(x))) {
       console.log(
-        `  ${r.id}: routed ${r.routed ?? '-'}, expected ${r.expectedRoute ?? '-'} — ` +
+        `  ${r.id}: routed ${r.routed ?? '-'}, expected ${wanted(r)} — ` +
           (r.team?.routerReason ?? ''),
       );
     }
