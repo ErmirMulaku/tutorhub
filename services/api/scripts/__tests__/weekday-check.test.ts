@@ -36,6 +36,14 @@ describe('weekdayMismatches', () => {
     ]);
   });
 
+  it('takes the closest year for a past date without a year (a lesson last July)', () => {
+    // Seen in eval:plan: "Saturday, Jul 18" was right for 2026, not a Sunday in 2027.
+    expect(weekdayMismatches('Saturday, Jul 18, 13:00 UTC — CONFIRMED', today)).toEqual([]);
+    expect(weekdayMismatches('Sunday, Jul 18', today)).toEqual([
+      '"Sunday, Jul 18" is a Saturday (2026-07-18)',
+    ]);
+  });
+
   it('ignores text without a weekday next to a date, and impossible dates', () => {
     expect(weekdayMismatches('Lessons on December 8 and on Monday at 10:00.', today)).toEqual([]);
     expect(weekdayMismatches('Monday, February 30', today)).toEqual([]);

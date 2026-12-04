@@ -2,8 +2,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { PrincipalKind } from '../../auth/auth-user.js';
 import type { Principal } from '../auth/principal.js';
 import type { StreamToken } from '../llm/llm-client.js';
+import type { CheckResult } from './plan-and-act/check.js';
+import type { Plan } from './plan-and-act/plan.js';
 
-export type TaskName = 'chat';
+export type TaskName = 'chat' | 'plan_and_act';
 
 export interface TaskUsage {
   inputTokens: number;
@@ -38,6 +40,34 @@ export interface TaskResult {
   toolsUsed?: string[];
   /** Set when a write tool is awaiting the caller's confirmation. */
   confirmation?: PendingConfirmation;
+  /** Only the `plan_and_act` task sets this: its plan, check and per-stage usage. */
+  workflow?: WorkflowReport;
+}
+
+export type WorkflowStage = 'plan' | 'act' | 'check';
+
+export interface WorkflowStageUsage extends TaskUsage {
+  stage: WorkflowStage;
+  latencyMs: number;
+  /** Model calls in this stage (a re-plan, or the revise round, adds one). */
+  calls: number;
+}
+
+export interface WorkflowReport {
+  /** null when no valid plan was produced. */
+  plan: Plan | null;
+  planAttempts: number;
+  /** Why the last rejected plan was rejected (empty when the plan was valid). */
+  planErrors: string[];
+  /** null when the check didn't run (no plan, or the budget ran out). */
+  check: CheckResult | null;
+  /** True when the checker's reply couldn't be read. */
+  checkError: boolean;
+  /** True when the answer was revised after a failed check. */
+  revised: boolean;
+  /** True when the workflow stopped early because it hit its token budget. */
+  stoppedByBudget: boolean;
+  stages: WorkflowStageUsage[];
 }
 
 /**
@@ -59,6 +89,8 @@ export type TaskStreamEvent = StreamToken | ToolStatusEvent;
 export interface TaskContext<TInput extends object = object> {
   input: TInput;
   principal: Principal;
+  /** The gateway request id, so a task can log its own rows under it. */
+  requestId?: string;
 }
 
 export interface TaskDefinition<TInput extends object = object> {

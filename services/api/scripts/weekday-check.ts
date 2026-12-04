@@ -44,8 +44,6 @@ const DAY_FIRST = new RegExp(
 );
 const ISO = new RegExp(`\\b${WEEKDAY}\\.?${GAP}(\\d{4})-(\\d{2})-(\\d{2})\\b`, 'gi');
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 function weekdayIndex(word: string): number {
   return WEEKDAY_NAMES.findIndex((name) => name.startsWith(word.toLowerCase().slice(0, 3)));
 }
@@ -60,11 +58,15 @@ function utcDate(year: number, month: number, day: number): Date | undefined {
   return date.getUTCMonth() === month && date.getUTCDate() === day ? date : undefined;
 }
 
-/** Without a year, take the one that puts the date closest after (or just before) today. */
+/**
+ * Without a year, take the one that puts the date closest to today: "Friday,
+ * January 1" in late December is next year, "Saturday, Jul 18" in December is
+ * this year (a past lesson), not next.
+ */
 function inferYear(month: number, day: number, today: Date): number {
   const year = today.getUTCFullYear();
-  const sameYear = Date.UTC(year, month, day);
-  return sameYear < today.getTime() - 60 * DAY_MS ? year + 1 : year;
+  const distance = (y: number): number => Math.abs(Date.UTC(y, month, day) - today.getTime());
+  return [year - 1, year, year + 1].reduce((best, y) => (distance(y) < distance(best) ? y : best));
 }
 
 interface Found {

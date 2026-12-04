@@ -100,7 +100,7 @@ export class AiGatewayController {
     }
 
     const input = await validateTaskInput(task.inputDto, dto.input);
-    const ctx = { input, principal };
+    const ctx = { input, principal, requestId };
 
     // Cache check happens after auth/permission/rate-limit, before the
     // budget check — a cache hit doesn't call the model, so it shouldn't
@@ -200,7 +200,7 @@ export class AiGatewayController {
     }
 
     const input = await validateTaskInput(task.inputDto, dto.input);
-    const ctx = { input, principal };
+    const ctx = { input, principal, requestId };
 
     const cacheTtl = task.cacheTtlSeconds;
     let cacheKey: string | null = null;

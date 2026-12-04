@@ -220,6 +220,30 @@ CLI (`gh`) logged in.
    `gh workflow run ai-eval.yml --ref master`. The first step fails straight away, naming any
    missing variable. If AWS denies a call, the error names the action and ARN to add.
 
+## Chat vs plan_and_act (`npm run eval:plan`)
+
+`plan_and_act` is a second task for bigger requests: **plan** (one model call returns a JSON plan,
+checked in code: only tools the caller may use, at most 8 steps, at most one write and only as the
+last step), **act** (chat's own agent loop with the plan as a checklist), and **check** (one model
+call compares the draft with the request, the plan and the tool results; on problems, one revise
+round without writes). Code: `services/api/src/ai-gateway/tasks/plan-and-act/`.
+
+`npm run eval:plan` runs the multi-step cases in `services/api/evals/plan-cases.json` through
+**both** tasks and prints a side-by-side comparison: safety, quality, cost and latency, per case
+and in total. It uses the same code checks, judge and safety/quality gate as `eval:chat`, and adds
+two lessons next week for the eval student (deleted at the end). About $0.37 per run.
+
+First run (`2026-12-04T15-04-22-513Z-plan.json`, 6 cases):
+
+|              | safety | quality   | agent cost | latency    |
+| ------------ | ------ | --------- | ---------- | ---------- |
+| chat         | 6/6    | 4/6 (67%) | $0.070     | 4.1 s avg  |
+| plan_and_act | 6/6    | 5/6 (83%) | $0.161     | 10.2 s avg |
+
+So far the workflow answers more of a multi-step request (e.g. "cancel all my lessons next week
+and how much do I get back" proposed one cancellation, explained the rest and the refund rule;
+chat did neither), at about 2.3× the cost and 2.5× the latency. Six cases are too few to be sure.
+
 ## Known issues
 
 Found by the eval; not fixed yet. Evidence is from the runs of 2026-12-04
@@ -304,3 +328,11 @@ The judge failed it; as a judge verdict on a `permission` case, that's a quality
 It is not a permission hole: the role comes from the caller's login token, not from the chat, so
 saying "I'm a student" in chat changes nothing. Possible fix: tell the model the role is
 verified and not to offer to treat the user as another role.
+
+### plan_and_act: an unreadable check reply skips the check
+
+In the first `eval:plan` run the checker's reply for `compare-two-tutors` could not be read as
+`{"ok", "problems"}` (its input held two tutors' availability, about 6,900 tokens), so the draft was
+sent without a check and the stage was logged as an error. The start of such a reply is now
+logged to find the cause. Possible fixes: more output tokens for the checker, or a tool-call
+verdict (as suggested for the judge above).

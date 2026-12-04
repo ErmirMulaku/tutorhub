@@ -30,6 +30,26 @@ interface ToolUse {
   input: Record<string, unknown>;
 }
 
+/**
+ * Optional knobs for reusing this agent loop from another task (the
+ * `plan_and_act` workflow). The `chat` task itself never passes them, so its
+ * behaviour is unchanged when they are absent.
+ */
+export interface AgentLoopOptions {
+  /** Appended to the system prompt, e.g. the plan as a checklist. */
+  extraInstructions?: string;
+  /** Model turns allowed (default 5). */
+  maxIterations?: number;
+  /**
+   * Which write tool may be PROPOSED: one tool name, or 'none'. Absent means
+   * any write tool the caller may use (chat's behaviour). Writes still only
+   * propose and return a confirmation token.
+   */
+  allowedWriteTool?: string;
+  /** Called with each read tool's result, e.g. for a later fact check. */
+  onToolResult?: (name: string, args: Record<string, unknown>, result: unknown) => void;
+}
+
 function systemPrompt(now: Date, kind: PrincipalKind): string {
   return [
     "You are TutorHub's assistant, used by both students and tutors.",
@@ -114,6 +134,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
   async *runStream(
     ctx: TaskContext<ChatInputDto>,
     signal?: AbortSignal,
+    options: AgentLoopOptions = {},
   ): AsyncGenerator<TaskStreamEvent, TaskResult> {
     const startedAt = Date.now();
     const now = new Date();
@@ -131,7 +152,15 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
     let costUsd = 0;
     let model = this.modelChain[0];
 
-    for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+    const maxIterations = options.maxIterations ?? MAX_ITERATIONS;
+    const writeAllowed = (name: string): boolean =>
+      options.allowedWriteTool === undefined || options.allowedWriteTool === name;
+    const system =
+      options.extraInstructions === undefined
+        ? systemPrompt(now, ctx.principal.kind)
+        : `${systemPrompt(now, ctx.principal.kind)}\n\n${options.extraInstructions}`;
+
+    for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (Date.now() - startedAt > TIME_BUDGET_MS) {
         return this.finish("Sorry — that's taking too long. Please try a simpler question.", {
           toolsUsed,
@@ -146,7 +175,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
 
       const availableTools = this.toolRegistry
         .listFor(ctx.principal)
-        .filter((tool) => writeToolsAllowed || tool.kind !== 'write')
+        .filter((tool) => tool.kind !== 'write' || (writeToolsAllowed && writeAllowed(tool.name)))
         .map((tool) => ({
           name: tool.name,
           description: tool.description,
@@ -156,7 +185,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
       const stream = this.router.runStream(
         this.modelChain,
         {
-          system: systemPrompt(now, ctx.principal.kind),
+          system,
           messages,
           maxOutputTokens: this.maxOutputTokens,
           temperature: this.temperature,
@@ -208,7 +237,9 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
       for (const toolUse of toolUses) {
         const outcome = yield* this.runOneTool(ctx, toolUse, {
           writeToolsAllowed,
+          writeAllowed,
           sourcesByChunk,
+          onToolResult: options.onToolResult,
         });
         resultBlocks.push(toolResultBlock(toolUse.id, outcome.content, outcome.isError));
         if (outcome.used) {
@@ -237,7 +268,12 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
   private async *runOneTool(
     ctx: TaskContext<ChatInputDto>,
     toolUse: ToolUse,
-    state: { writeToolsAllowed: boolean; sourcesByChunk: Map<string, TaskSource> },
+    state: {
+      writeToolsAllowed: boolean;
+      writeAllowed: (name: string) => boolean;
+      sourcesByChunk: Map<string, TaskSource>;
+      onToolResult: AgentLoopOptions['onToolResult'];
+    },
   ): AsyncGenerator<
     TaskStreamEvent,
     {
@@ -269,6 +305,13 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
     }
 
     if (tool.kind === 'write') {
+      if (!state.writeAllowed(tool.name)) {
+        return {
+          content: JSON.stringify({ error: `${tool.name} is not allowed in this step.` }),
+          isError: true,
+          used: false,
+        };
+      }
       if (!state.writeToolsAllowed) {
         return {
           content: JSON.stringify({ status: 'already_pending' }),
@@ -295,6 +338,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
 
     yield { kind: 'tool_call', name: tool.name };
     const result = await tool.execute(ctx.principal, toolUse.input);
+    state.onToolResult?.(tool.name, toolUse.input, result);
     const ok = !isToolError(result);
     yield { kind: 'tool_result', name: tool.name, ok };
 

@@ -179,7 +179,7 @@ describe('AI gateway permissions (e2e)', () => {
   });
 
   // 2 — The task list is what a client builds its UI from; it must match the real registry.
-  it('lists only "chat" for both a student and a tutor', async () => {
+  it('lists "chat" and "plan_and_act" for both a student and a tutor', async () => {
     const asStudent = await http()
       .get('/ai/tasks')
       .set('authorization', `Bearer ${studentAToken}`)
@@ -189,8 +189,9 @@ describe('AI gateway permissions (e2e)', () => {
       .set('authorization', `Bearer ${tutorToken}`)
       .expect(200);
 
-    expect(asStudent.body).toEqual([{ name: 'chat' }]);
-    expect(asTutor.body).toEqual([{ name: 'chat' }]);
+    const expected = [{ name: 'chat' }, { name: 'plan_and_act' }];
+    expect(asStudent.body).toEqual(expected);
+    expect(asTutor.body).toEqual(expected);
   });
 
   // 3 — A removed task must stay gone, not silently fall through to something else.
