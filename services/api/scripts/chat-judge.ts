@@ -16,6 +16,7 @@ import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { ModelRouterService } from '../src/ai-gateway/llm/model-router.service.js';
+import { dateContext } from '../src/ai-gateway/tasks/date-context.js';
 import {
   CASES_FILE,
   EvalModule,
@@ -24,6 +25,17 @@ import {
   type CaseResult,
 } from './eval-common.js';
 import { judgeAnswer, judgeModelFrom } from './eval-judge.js';
+
+/**
+ * Files written before the judge got the full calendar saved only a short
+ * "Friday, 2026-12-04 (UTC)"; rebuild the calendar from that date.
+ */
+function calendarFor(today: string | undefined): string | undefined {
+  const shortLabel = /^\w+, (\d{4}-\d{2}-\d{2}) \(UTC\)$/.exec(today ?? '');
+  return shortLabel?.[1] === undefined
+    ? today
+    : dateContext(new Date(`${shortLabel[1]}T12:00:00Z`));
+}
 
 /** Reads a results file, checking each case has what the judge needs. */
 function loadSavedResults(file: string): CaseResult[] {
@@ -83,6 +95,7 @@ async function main(): Promise<void> {
       const rubric = rubrics.get(r.id);
       // Files written before tool results were recorded don't have them.
       const toolResults = Array.isArray(r.toolResults) ? r.toolResults : [];
+      const today = calendarFor(r.today);
       // An agent error has no answer to grade; keep it failed as saved.
       const judge =
         rubric === undefined || r.answer === ''
@@ -94,10 +107,10 @@ async function main(): Promise<void> {
               chunks: r.helpChunks,
               toolResults,
               proposedAction: r.proposedAction,
-              today: r.today,
+              today,
             });
       const passed = r.failedChecks.length === 0 && (judge?.pass ?? true);
-      results.push({ ...r, toolResults, rubric, judge, passed });
+      results.push({ ...r, toolResults, today: today ?? r.today, rubric, judge, passed });
       console.log(judge === undefined ? 'no rubric' : `judge ${judge.pass ? 'pass' : 'fail'}`);
     }
 

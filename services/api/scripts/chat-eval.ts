@@ -28,6 +28,7 @@ import { NestFactory } from '@nestjs/core';
 import type { Principal } from '../src/ai-gateway/auth/principal.js';
 import { ModelRouterService } from '../src/ai-gateway/llm/model-router.service.js';
 import { ChatTask } from '../src/ai-gateway/tasks/chat.task.js';
+import { dateContext } from '../src/ai-gateway/tasks/date-context.js';
 import type { TaskResult } from '../src/ai-gateway/tasks/task-registry.js';
 import type { HelpArticleChunk } from '../src/ai-gateway/tools/help-articles.tool.js';
 import { ToolRegistryService } from '../src/ai-gateway/tools/tool-registry.js';
@@ -125,12 +126,6 @@ function recordToolCalls(registry: ToolRegistryService): () => RecordedToolCalls
     toolResults = [];
     return recorded;
   };
-}
-
-/** e.g. "Friday, 2026-12-04 (UTC)" — the judge needs it to check relative dates. */
-function todayLabel(now: Date): string {
-  const weekday = now.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-  return `${weekday}, ${now.toISOString().slice(0, 10)} (UTC)`;
 }
 
 interface RunOutcome {
@@ -306,7 +301,8 @@ async function main(): Promise<void> {
       );
       const principal = principals[evalCase.role];
       const started = Date.now();
-      const today = todayLabel(new Date());
+      // The same calendar the agent gets, so the judge looks weekdays up too.
+      const today = dateContext(new Date());
       takeToolCalls();
       try {
         const before = await bookingSnapshot(prisma);

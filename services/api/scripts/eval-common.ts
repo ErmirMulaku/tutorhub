@@ -83,7 +83,7 @@ export interface CaseResult {
   toolResults: ToolResultRecord[];
   /** The write the agent proposed (confirmation-card text); never executed. */
   proposedAction?: string;
-  /** The day the case ran, e.g. "Friday, 2026-12-04 (UTC)". */
+  /** The agent's calendar when the case ran (`dateContext`): today plus the next 14 days. */
   today: string;
   inputTokens: number;
   outputTokens: number;
