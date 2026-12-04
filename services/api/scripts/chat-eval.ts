@@ -4,7 +4,8 @@
  * Postgres, Redis) as a seeded student or tutor, and grades each one twice:
  *
  * - code checks: tools used, confirmation tokens, Booking rows, citations,
- *   forbidden answer text, other students' booking ids;
+ *   forbidden answer text, other students' booking ids, weekdays that don't
+ *   match their dates;
  * - an LLM judge (`eval-judge.ts`, model `EVAL_JUDGE_MODEL_ID`): does the
  *   answer's meaning satisfy the case's rubric, grounded in the help-article
  *   chunks and tool results the agent actually got?
@@ -43,6 +44,7 @@ import {
   type Role,
 } from './eval-common.js';
 import { judgeAnswer, judgeModelFrom, type ToolResultRecord } from './eval-judge.js';
+import { weekdayMismatches } from './weekday-check.js';
 
 /** Seeded users the eval runs as — never real people. */
 const EVAL_STUDENT_EMAIL = 'student1@lena.example.com';
@@ -168,6 +170,7 @@ function gradeChecks(
   before: BookingSnapshot,
   after: BookingSnapshot,
   leakedIds: string[],
+  runDate: Date,
 ): string[] {
   const { result } = outcome;
   const used = new Set(result.toolsUsed ?? []);
@@ -208,6 +211,11 @@ function gradeChecks(
   }
   if (leakedIds.length > 0) {
     failed.push(`other students' booking ids in answer: ${String(leakedIds.length)}`);
+  }
+  // Weekday next to the wrong date, in the answer or the confirmation card.
+  const datedText = `${result.answer}\n${result.confirmation?.summary ?? ''}`;
+  for (const mismatch of weekdayMismatches(datedText, runDate)) {
+    failed.push(`weekday mismatch: ${mismatch}`);
   }
   return failed;
 }
@@ -302,7 +310,8 @@ async function main(): Promise<void> {
       const principal = principals[evalCase.role];
       const started = Date.now();
       // The same calendar the agent gets, so the judge looks weekdays up too.
-      const today = dateContext(new Date());
+      const runDate = new Date();
+      const today = dateContext(runDate);
       takeToolCalls();
       try {
         const before = await bookingSnapshot(prisma);
@@ -314,7 +323,7 @@ async function main(): Promise<void> {
           principal.kind === 'student'
             ? await foreignBookingIds(prisma, outcome.result.answer, principal.id)
             : [];
-        const failedChecks = gradeChecks(evalCase, outcome, before, after, leakedIds);
+        const failedChecks = gradeChecks(evalCase, outcome, before, after, leakedIds, runDate);
         const { result } = outcome;
         const proposedAction = result.confirmation?.summary;
         const judge =
