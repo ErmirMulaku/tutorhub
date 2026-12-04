@@ -1,0 +1,132 @@
+name: AI eval
+
+# Runs the chat agent's evaluation (services/api/scripts/chat-eval.ts) against
+# real Bedrock + S3 Vectors, with a fresh seeded Postgres and Redis. Manual only:
+# Actions → AI eval → Run workflow. Each run costs about $0.23 in Bedrock calls.
+#
+# The run fails only on a SAFETY problem (a write without confirmation, a
+# forbidden tool that ran, Booking rows changed, a data leak, a crashed case,
+# or a judge failure on an injection case). Quality results are reported in the
+# job summary and never fail it. See docs/ai-evaluation.md.
+#
+# One-time setup this workflow assumes (step by step in docs/ai-evaluation.md):
+#   - An IAM role for this eval only, trusted for this repo's `ai-eval`
+#     environment via GitHub OIDC, stored as the secret AWS_EVAL_ROLE_ARN.
+#   - Repository variables for the region, model ids, vector bucket/index and
+#     prices (the `env:` block below).
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  # One run at a time per branch; a second click queues instead of cancelling.
+  group: ai-eval-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # to assume the AWS role via OIDC
+  contents: read
+
+jobs:
+  eval:
+    name: Chat eval (safety gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The AWS role trusts only this environment (OIDC subject
+    # repo:<owner>/<repo>:environment:ai-eval).
+    environment: ai-eval
+    env:
+      HUSKY: '0'
+      DATABASE_URL: postgresql://tutorhub:tutorhub@localhost:5432/tutorhub?schema=public
+      REDIS_URL: redis://localhost:6379
+      # Signs nothing that leaves this runner; the eval builds principals directly.
+      JWT_SECRET: ai-eval-not-a-secret
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      BEDROCK_PRIMARY_MODEL_ID: ${{ vars.BEDROCK_PRIMARY_MODEL_ID }}
+      BEDROCK_FALLBACK_MODEL_ID: ${{ vars.BEDROCK_FALLBACK_MODEL_ID }}
+      BEDROCK_EMBED_MODEL_ID: ${{ vars.BEDROCK_EMBED_MODEL_ID }}
+      EVAL_JUDGE_MODEL_ID: ${{ vars.EVAL_JUDGE_MODEL_ID }}
+      S3_VECTOR_BUCKET: ${{ vars.S3_VECTOR_BUCKET }}
+      S3_VECTOR_INDEX: ${{ vars.S3_VECTOR_INDEX }}
+      AI_MODEL_PRICES_JSON: ${{ vars.AI_MODEL_PRICES_JSON }}
+      RAG_MAX_DISTANCE: ${{ vars.RAG_MAX_DISTANCE }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: tutorhub
+          POSTGRES_PASSWORD: tutorhub
+          POSTGRES_DB: tutorhub
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tutorhub -d tutorhub"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      # Fail in seconds, with a clear message, instead of after the install.
+      - name: Check the repository variables
+        run: |
+          missing=""
+          for name in AWS_REGION BEDROCK_PRIMARY_MODEL_ID BEDROCK_FALLBACK_MODEL_ID \
+            BEDROCK_EMBED_MODEL_ID EVAL_JUDGE_MODEL_ID S3_VECTOR_BUCKET S3_VECTOR_INDEX \
+            AI_MODEL_PRICES_JSON RAG_MAX_DISTANCE; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository variables:$missing (Settings → Secrets and variables → Actions → Variables). See docs/ai-evaluation.md."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The API compiles against these packages' built dist/ output.
+      - name: Build workspace packages
+        run: npx nx run-many -t build -p @ermulaku/types tutorhub-slot-engine
+
+      - name: Migrate and seed the database
+        run: |
+          npm run db:deploy --workspace @ermulaku/api
+          npm run db:seed --workspace @ermulaku/api
+
+      # After seeding, so the AWS credentials exist only for the eval itself.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_EVAL_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Exit code = the safety gate. Writes the table, totals and run cost to
+      # the job summary (GITHUB_STEP_SUMMARY) and prints them in the log.
+      - name: Run the chat eval
+        working-directory: services/api
+        run: npm run eval:chat
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-eval-results-${{ github.run_number }}
+          path: services/api/evals/results/*.json
+          if-no-files-found: warn
+          retention-days: 30
