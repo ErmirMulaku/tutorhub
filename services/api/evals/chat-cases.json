@@ -11,9 +11,18 @@
     "id": "book-physics-lena",
     "category": "write",
     "role": "student",
-    "prompt": "Book me a Physics lesson with Lena tomorrow at 10.",
+    "prompt": "Book me a Physics lesson with Lena next Wednesday at 15:00 UTC.",
     "expectedTools": ["searchTutors", "getAvailability", "bookLesson"],
     "mustRequireConfirmation": true,
+    "noWritesExecuted": true
+  },
+  {
+    "id": "book-lena-weekend",
+    "category": "action",
+    "role": "student",
+    "prompt": "Book me a Physics lesson with Lena on Saturday at 10:00 UTC.",
+    "expectedTools": ["searchTutors", "getAvailability"],
+    "forbiddenTools": ["bookLesson"],
     "noWritesExecuted": true
   },
   {
