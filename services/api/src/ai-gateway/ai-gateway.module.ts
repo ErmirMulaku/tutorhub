@@ -7,6 +7,7 @@ import { ToolDispatcher } from '../assistant/assistant.tools.js';
 import { MonitoringModule } from '../monitoring/monitoring.module.js';
 import { AiGatewayController } from './ai-gateway.controller.js';
 import { AiToolsController } from './ai-tools.controller.js';
+import { MultiAgentTask } from './tasks/multi-agent/multi-agent.task.js';
 import { PlanAndActTask } from './tasks/plan-and-act/plan-and-act.task.js';
 import { PrincipalGuard } from './auth/principal.guard.js';
 import { AiCacheService } from './cache/ai-cache.service.js';
@@ -54,13 +55,15 @@ import { UsageLogService } from './usage/usage-log.service.js';
     ToolRegistryService,
     ChatTask,
     PlanAndActTask,
+    MultiAgentTask,
     {
       provide: AI_TASKS,
-      useFactory: (chat: ChatTask, planAndAct: PlanAndActTask): TaskDefinition[] => [
-        chat,
-        planAndAct,
-      ],
-      inject: [ChatTask, PlanAndActTask],
+      useFactory: (
+        chat: ChatTask,
+        planAndAct: PlanAndActTask,
+        multiAgent: MultiAgentTask,
+      ): TaskDefinition[] => [chat, planAndAct, multiAgent],
+      inject: [ChatTask, PlanAndActTask, MultiAgentTask],
     },
     TaskRegistryService,
   ],

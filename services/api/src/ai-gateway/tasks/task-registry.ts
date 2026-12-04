@@ -2,10 +2,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { PrincipalKind } from '../../auth/auth-user.js';
 import type { Principal } from '../auth/principal.js';
 import type { StreamToken } from '../llm/llm-client.js';
+import type { Route } from './multi-agent/agents.js';
 import type { CheckResult } from './plan-and-act/check.js';
 import type { Plan } from './plan-and-act/plan.js';
 
-export type TaskName = 'chat' | 'plan_and_act';
+export type TaskName = 'chat' | 'plan_and_act' | 'multi_agent';
 
 export interface TaskUsage {
   inputTokens: number;
@@ -42,6 +43,29 @@ export interface TaskResult {
   confirmation?: PendingConfirmation;
   /** Only the `plan_and_act` task sets this: its plan, check and per-stage usage. */
   workflow?: WorkflowReport;
+  /** Only the `multi_agent` task sets this: its route and which agents ran. */
+  multiAgent?: MultiAgentReport;
+}
+
+export type AgentName = 'router' | 'help' | 'booking' | 'supervisor' | 'out_of_scope';
+
+export interface AgentCallUsage extends TaskUsage {
+  agent: AgentName | 'plan_and_act';
+  latencyMs: number;
+}
+
+export interface MultiAgentReport {
+  route: Route;
+  routerReason: string;
+  /** True when the router's reply couldn't be read and the task fell back to "mixed". */
+  routerFallback: boolean;
+  /** The agents that answered, in order (a tutor's booking refusal counts, with no model call). */
+  agentsRun: (AgentName | 'plan_and_act')[];
+  /** One entry per model call (or per hand-off to plan_and_act), with its usage. */
+  calls: AgentCallUsage[];
+  /** Set when the supervisor handed a 3+ step request to plan_and_act. */
+  delegatedTo?: 'plan_and_act';
+  stoppedByBudget: boolean;
 }
 
 export type WorkflowStage = 'plan' | 'act' | 'check';

@@ -10,6 +10,7 @@ import { describe, expect, it } from '@jest/globals';
 import type { ConfigService } from '@nestjs/config';
 import type { PrincipalKind } from '../../auth/auth-user.js';
 import { ChatTask } from '../tasks/chat.task.js';
+import { MultiAgentTask } from '../tasks/multi-agent/multi-agent.task.js';
 import { PlanAndActTask } from '../tasks/plan-and-act/plan-and-act.task.js';
 import { BookingToolsProvider } from '../tools/booking.tools.js';
 import { HelpArticlesTool } from '../tools/help-articles.tool.js';
@@ -20,7 +21,12 @@ import type { ToolDefinition } from '../tools/tool-registry.js';
 const config = { get: () => 'stub-model' } as unknown as ConfigService;
 
 const chat = new ChatTask(config, {} as never, {} as never, {} as never);
-const tasks = [chat, new PlanAndActTask(config, {} as never, {} as never, chat, {} as never)];
+const planAndAct = new PlanAndActTask(config, {} as never, {} as never, chat, {} as never);
+const tasks = [
+  chat,
+  planAndAct,
+  new MultiAgentTask(config, {} as never, {} as never, chat, planAndAct, {} as never),
+];
 
 // Built the same way as the AI_TOOLS factory in ai-gateway.module.ts.
 const tools: ToolDefinition[] = [
@@ -43,6 +49,7 @@ describe('AI permission contract', () => {
   it.each<[string, PrincipalKind[]]>([
     ['chat', ['student', 'tutor']],
     ['plan_and_act', ['student', 'tutor']],
+    ['multi_agent', ['student', 'tutor']],
   ])('task %s is allowed for %j', (name, allowedKinds) => {
     const task = tasks.find((t) => t.name === name);
 
@@ -68,8 +75,8 @@ describe('AI permission contract', () => {
     },
   );
 
-  it('registers exactly these 2 tasks (a new task must be added to this file)', () => {
-    expect(tasks.map((t) => t.name).sort()).toEqual(['chat', 'plan_and_act']);
+  it('registers exactly these 3 tasks (a new task must be added to this file)', () => {
+    expect(tasks.map((t) => t.name).sort()).toEqual(['chat', 'multi_agent', 'plan_and_act']);
   });
 
   it('every write tool requires confirmation', () => {
