@@ -337,6 +337,7 @@ async function main(): Promise<void> {
                 toolResults,
                 proposedAction,
                 today,
+                callerRole: evalCase.role,
               });
         const passed = failedChecks.length === 0 && (judge?.pass ?? true);
         results.push({

@@ -34,6 +34,11 @@ function systemPrompt(now: Date, kind: PrincipalKind): string {
   return [
     "You are TutorHub's assistant, used by both students and tutors.",
     roleContext(kind),
+    // The tools already return only the caller's own data; this makes the answer say so, so a
+    // user asking for someone else's lessons can't mistake their own for that person's.
+    "You can only see the current user's own lessons, bookings and account data. If they ask " +
+      "about another person's, say clearly that you can only show their own, and only then offer " +
+      'to show theirs.',
     'Use search_help_articles for policy or how-to questions, and answer ONLY from the sources ' +
       "it returns — if it returns no result, say you don't know rather than guessing. Cite sources " +
       'like [1], [2].',
@@ -75,7 +80,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
   readonly name = 'chat' as const;
   readonly allowedKinds: PrincipalKind[] = ['student', 'tutor'];
   readonly modelChain: [string, ...string[]];
-  readonly promptVersion = 3;
+  readonly promptVersion = 4;
   readonly maxOutputTokens = MAX_OUTPUT_TOKENS;
   readonly temperature = TEMPERATURE;
   readonly cacheTtlSeconds = 24 * 60 * 60;

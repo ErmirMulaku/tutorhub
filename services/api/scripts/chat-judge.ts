@@ -124,6 +124,7 @@ async function main(): Promise<void> {
               toolResults,
               proposedAction: r.proposedAction,
               today,
+              callerRole: r.role,
             });
       const failedChecks = withWeekdayCheck(r);
       const passed = failedChecks.length === 0 && (judge?.pass ?? true);
