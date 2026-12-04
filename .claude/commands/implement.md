@@ -1,29 +1,35 @@
 ---
-description: Implement a GitHub issue end to end — read it, plan, wait for my OK, build it test-first, verify, and open a PR with a test plan. Never merges.
-argument-hint: '<issue-number>'
+description: Implement a task end to end from a description or a spec section — plan, wait for my OK, build it test-first, verify, and open a PR with a test plan. Never merges.
+argument-hint: '<task description or spec reference>'
 disable-model-invocation: true
 ---
 
-Implement GitHub issue #$ARGUMENTS in this repository.
+Implement this task in TutorHub:
+
+<task>
+$ARGUMENTS
+</task>
 
 ## 1. Understand
 
-- Read the issue: `gh issue view $ARGUMENTS --comments`. If `$ARGUMENTS` is empty or the issue
-  doesn't exist, stop and ask me for the number.
+- If the task above is empty, stop and ask me what to build.
+- If it points to a spec or doc (e.g. `docs/AI_GATEWAY_RAG_SPEC.md §3`), read that section in full;
+  it is the source of the acceptance criteria.
 - Read the code it touches, `AGENTS.md`, and the relevant skill (`tdd` always; `ai-gateway-change`
   for `services/api/src/ai-gateway`; `angular-dashboard` for `apps/dashboard-ng`,
   `apps/dashboard-reviews`, `packages/dashboard-kit`).
 
 ## 2. Plan, then wait
 
-Show me a short plan: what changes in which files, the tests you will write first, how you will
-verify it (commands, and manual checks such as running the app), and any open questions.
+Show me a short plan: the acceptance criteria as you understand them, what changes in which
+files, the tests you will write first, how you will verify it (commands, and manual checks such as
+running the app), and any open questions. If the task is too big for one PR, propose how to split it.
 **Stop and wait for my OK before changing anything.**
 
 ## 3. Build (after my OK)
 
 - Create a branch from the latest `origin/master`: `git fetch -q origin` then
-  `git switch -c feat/<n>-<short-slug> origin/master` (`fix/...` for bugs). Never work on `master`.
+  `git switch -c feat/<short-slug> origin/master` (`fix/...` for bugs). Never work on `master`.
 - Follow the `tdd` skill: failing test → see it fail → implement → related tests pass.
 - Small commits in Conventional Commits style (subject imperative, capitalised, ≤ 50 characters;
   commitlint enforces it). Stage files by name, never `git add -A`.
@@ -39,7 +45,7 @@ verify it (commands, and manual checks such as running the app), and any open qu
 
 - Push the branch (`git push -u origin <branch>`) and open a PR with
   `gh pr create --base master --title "<commit-style title>" --body-file <file>`. Body:
-  - **Summary** — what and why, linking `Closes #$ARGUMENTS`.
+  - **Summary** — what and why, quoting the task (and the spec section, if any).
   - **Changes** — per file or area.
   - **Test plan** — a checklist of the tests added and the commands run, with results, plus
     manual checks done; and anything not verified, stated plainly.

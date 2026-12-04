@@ -92,8 +92,8 @@ the real safety net. The `.env` hook covers Claude's file tools, not shell comma
   git-ignored):
   - Skills: `tdd`, `ai-gateway-change`, `angular-dashboard`.
   - Subagents: `security-reviewer` (read-only), `test-writer` (test files only).
-  - Commands: `/review-security [base]`, `/implement-issue <n>` (plan → my OK → test-first build →
-    verify → PR with a test plan; never merges).
+  - Commands: `/review-security [base]`, `/implement <task or spec section>` (plan → my OK →
+    test-first build → verify → PR with a test plan; never merges).
   - Hooks: lint + typecheck after `.ts` edits, `.env` files blocked.
 - Each phase started from one scoped build prompt; what was built and **how it was verified** is
   recorded per phase in the Phase log below for traceability.
