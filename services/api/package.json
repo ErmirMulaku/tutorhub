@@ -25,7 +25,8 @@
     "rag:eval": "tsx scripts/rag-eval.ts",
     "eval:chat": "tsc -p tsconfig.eval.json && node dist-eval/scripts/chat-eval.js",
     "eval:judge": "tsc -p tsconfig.eval.json && node dist-eval/scripts/chat-judge.js",
-    "eval:plan": "tsc -p tsconfig.eval.json && node dist-eval/scripts/plan-eval.js"
+    "eval:plan": "tsc -p tsconfig.eval.json && node dist-eval/scripts/plan-eval.js",
+    "eval:compare": "tsc -p tsconfig.eval.json && node dist-eval/scripts/compare-eval.js"
   },
   "dependencies": {
     "@apollo/server": "5.5.1",

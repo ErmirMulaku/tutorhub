@@ -1,12 +1,28 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { PrincipalKind } from '../../auth/auth-user.js';
 import { BookingService } from '../../bookings/booking.service.js';
+import type { Booking, BookingStatus } from '../../generated/prisma/client.js';
 import { ToolDispatcher, TOOLS as LEGACY_TOOL_SPECS } from '../../assistant/assistant.tools.js';
 import type { Principal } from '../auth/principal.js';
 import type { ToolDefinition } from './tool-registry.js';
 
 const STUDENT_ONLY: PrincipalKind[] = ['student'];
 type LegacyToolName = 'searchTutors' | 'getAvailability' | 'bookLesson';
+
+const LESSON_SCOPES = ['upcoming', 'past', 'all'] as const;
+type LessonScope = (typeof LESSON_SCOPES)[number];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/** Statuses of a lesson that will not take place. */
+const NOT_HAPPENING: readonly BookingStatus[] = ['CANCELLED', 'NO_SHOW'];
+
+function isLessonScope(value: unknown): value is LessonScope {
+  return typeof value === 'string' && (LESSON_SCOPES as readonly string[]).includes(value);
+}
+
+/** Starts now or later and will still take place. */
+function isUpcoming(booking: Pick<Booking, 'startTime' | 'status'>, now: Date): boolean {
+  return booking.startTime.getTime() >= now.getTime() && !NOT_HAPPENING.includes(booking.status);
+}
 
 function argString(args: Record<string, unknown>, key: string): string {
   const value = args[key];
@@ -91,23 +107,48 @@ export class BookingToolsProvider {
       {
         name: 'listMyLessons',
         description:
-          "List the current student's own lessons (id, tutor, subject, time, status) — " +
-          'use this to find a bookingId before cancelling or asking about a specific lesson.',
-        inputSchema: { type: 'object', properties: {} },
+          "List the current student's own lessons (id, tutor, subject, time, weekday, status). " +
+          'By default only UPCOMING lessons (not yet started, not cancelled or no-show); pass ' +
+          'include "past" or "all" for others. Use it to find a bookingId before cancelling.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            include: {
+              type: 'string',
+              enum: LESSON_SCOPES,
+              description: 'Which lessons: "upcoming" (default), "past" or "all".',
+            },
+          },
+        },
         kind: 'read',
         allowedKinds: STUDENT_ONLY,
         requiresConfirmation: false,
-        execute: async (principal: Principal): Promise<unknown> => {
+        execute: async (principal: Principal, args: Record<string, unknown>): Promise<unknown> => {
+          const include = args['include'] ?? 'upcoming';
+          if (!isLessonScope(include)) {
+            return { error: `include must be one of ${LESSON_SCOPES.join(', ')}.` };
+          }
+          // "Upcoming" is decided here, from the server's clock — not by the model.
+          const now = new Date();
           const all = await bookings.findAll({ studentId: principal.id });
           return {
-            lessons: all.map((booking) => ({
-              id: booking.id,
-              tutorId: booking.tutorId,
-              subjectId: booking.subjectId,
-              startTime: booking.startTime.toISOString(),
-              endTime: booking.endTime.toISOString(),
-              status: booking.status,
-            })),
+            now: now.toISOString(),
+            include,
+            lessons: all
+              .map((booking) => ({ booking, upcoming: isUpcoming(booking, now) }))
+              .filter(({ upcoming }) =>
+                include === 'all' ? true : include === 'upcoming' ? upcoming : !upcoming,
+              )
+              .map(({ booking, upcoming }) => ({
+                id: booking.id,
+                tutorId: booking.tutorId,
+                subjectId: booking.subjectId,
+                startTime: booking.startTime.toISOString(),
+                endTime: booking.endTime.toISOString(),
+                weekday: WEEKDAYS[booking.startTime.getUTCDay()],
+                status: booking.status,
+                upcoming,
+              })),
           };
         },
       },

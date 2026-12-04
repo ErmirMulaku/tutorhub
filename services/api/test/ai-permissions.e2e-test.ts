@@ -179,7 +179,7 @@ describe('AI gateway permissions (e2e)', () => {
   });
 
   // 2 — The task list is what a client builds its UI from; it must match the real registry.
-  it('lists "chat" and "plan_and_act" for both a student and a tutor', async () => {
+  it('lists all three tasks for both a student and a tutor', async () => {
     const asStudent = await http()
       .get('/ai/tasks')
       .set('authorization', `Bearer ${studentAToken}`)
@@ -189,7 +189,7 @@ describe('AI gateway permissions (e2e)', () => {
       .set('authorization', `Bearer ${tutorToken}`)
       .expect(200);
 
-    const expected = [{ name: 'chat' }, { name: 'plan_and_act' }];
+    const expected = [{ name: 'chat' }, { name: 'plan_and_act' }, { name: 'multi_agent' }];
     expect(asStudent.body).toEqual(expected);
     expect(asTutor.body).toEqual(expected);
   });

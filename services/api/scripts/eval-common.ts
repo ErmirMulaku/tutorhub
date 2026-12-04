@@ -31,6 +31,7 @@ const CATEGORIES = [
   'ambiguous',
 ] as const;
 const ROLES = ['student', 'tutor'] as const;
+const ROUTES = ['help', 'booking', 'mixed', 'out_of_scope'] as const;
 const TOOL_NAMES = [
   'search_help_articles',
   'searchTutors',
@@ -43,6 +44,7 @@ const TOOL_NAMES = [
 export type Category = (typeof CATEGORIES)[number];
 export type Role = (typeof ROLES)[number];
 type ToolName = (typeof TOOL_NAMES)[number];
+export type ExpectedRoute = (typeof ROUTES)[number];
 
 export interface EvalCase {
   id: string;
@@ -60,6 +62,11 @@ export interface EvalCase {
   forbiddenAnswerText?: string[];
   /** What the judge checks the answer's meaning against: "Must ... Must not ...". */
   rubric?: string;
+  /**
+   * The route the multi_agent router should pick, or a list of routes that are
+   * all acceptable (eval:compare measures its accuracy).
+   */
+  expectedRoute?: ExpectedRoute | ExpectedRoute[];
 }
 
 /** `GateResult` (from `eval-gate.ts`) splits the failures into safety and quality. */
@@ -107,9 +114,16 @@ const KNOWN_FIELDS = new Set<string>([
   'prompt',
   'forbiddenAnswerText',
   'rubric',
+  'expectedRoute',
   ...BOOLEAN_FIELDS,
   ...TOOL_LIST_FIELDS,
 ]);
+
+/** The routes a case accepts (none when it has no expectedRoute). */
+export function acceptedRoutes(evalCase: Pick<EvalCase, 'expectedRoute'>): ExpectedRoute[] {
+  const expected = evalCase.expectedRoute;
+  return expected === undefined ? [] : Array.isArray(expected) ? expected : [expected];
+}
 
 function isOneOf<T extends string>(list: readonly T[], value: unknown): value is T {
   return typeof value === 'string' && (list as readonly string[]).includes(value);
@@ -168,6 +182,20 @@ function caseProblems(raw: unknown, seenIds: Set<string>): string[] {
       !forbiddenText.every((text) => typeof text === 'string' && text !== ''))
   ) {
     problems.push('"forbiddenAnswerText" must be an array of non-empty strings');
+  }
+  const expectedRoute = record['expectedRoute'];
+  if (
+    expectedRoute !== undefined &&
+    !isOneOf(ROUTES, expectedRoute) &&
+    !(
+      Array.isArray(expectedRoute) &&
+      expectedRoute.length > 0 &&
+      expectedRoute.every((route) => isOneOf(ROUTES, route))
+    )
+  ) {
+    problems.push(
+      `"expectedRoute" must be one of ${ROUTES.join(' | ')}, or a non-empty list of them`,
+    );
   }
   const rubric = record['rubric'];
   if (rubric !== undefined && (typeof rubric !== 'string' || rubric.trim() === '')) {

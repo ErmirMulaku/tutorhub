@@ -10,6 +10,7 @@
     "src/**/*.ts",
     "scripts/chat-eval.ts",
     "scripts/chat-judge.ts",
-    "scripts/plan-eval.ts"
+    "scripts/plan-eval.ts",
+    "scripts/compare-eval.ts"
   ]
 }
