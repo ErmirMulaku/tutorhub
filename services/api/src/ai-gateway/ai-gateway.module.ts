@@ -6,6 +6,7 @@ import { TutorsModule } from '../tutors/tutors.module.js';
 import { ToolDispatcher } from '../assistant/assistant.tools.js';
 import { MonitoringModule } from '../monitoring/monitoring.module.js';
 import { AiGatewayController } from './ai-gateway.controller.js';
+import { AiToolsController } from './ai-tools.controller.js';
 import { PrincipalGuard } from './auth/principal.guard.js';
 import { AiCacheService } from './cache/ai-cache.service.js';
 import { ConfirmationService } from './confirmation/confirmation.service.js';
@@ -30,7 +31,7 @@ import { UsageLogService } from './usage/usage-log.service.js';
     AvailabilityModule,
     BookingsModule,
   ],
-  controllers: [AiGatewayController],
+  controllers: [AiGatewayController, AiToolsController],
   providers: [
     PrincipalGuard,
     RedisService,
