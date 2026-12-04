@@ -122,6 +122,21 @@ async function drain(
 }
 
 describe('ChatTask', () => {
+  it("tells the model the caller's role, but never their id", async () => {
+    const router = new ScriptedRouter();
+    router.script = [{ text: 'Hi tutor!' }, { text: 'Hi student!' }];
+    const task = makeTask(router, [helpTool([])]);
+
+    await drain(task, [{ role: 'user', content: 'hi' }], tutor);
+    await drain(task, [{ role: 'user', content: 'hi' }], student);
+
+    const [tutorPrompt, studentPrompt] = router.calls.map((call) => call.system);
+    expect(tutorPrompt).toContain('The user you are talking to is a tutor.');
+    expect(studentPrompt).toContain('The user you are talking to is a student.');
+    expect(tutorPrompt).not.toContain(tutor.id);
+    expect(studentPrompt).not.toContain(student.id);
+  });
+
   it('answers directly with no tool call', async () => {
     const router = new ScriptedRouter();
     router.script = [{ text: 'Hi there!' }];

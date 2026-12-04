@@ -8,6 +8,7 @@ import { ModelRouterService } from '../llm/model-router.service.js';
 import { ToolRegistryService } from '../tools/tool-registry.js';
 import { chatCacheKey } from '../cache/cache-keys.js';
 import { dateContext } from './date-context.js';
+import { roleContext } from './role-context.js';
 import { modelChainFrom } from './model-chain.js';
 import { ChatInputDto } from './chat-input.dto.js';
 import type {
@@ -29,9 +30,10 @@ interface ToolUse {
   input: Record<string, unknown>;
 }
 
-function systemPrompt(now: Date): string {
+function systemPrompt(now: Date, kind: PrincipalKind): string {
   return [
     "You are TutorHub's assistant, used by both students and tutors.",
+    roleContext(kind),
     'Use search_help_articles for policy or how-to questions, and answer ONLY from the sources ' +
       "it returns — if it returns no result, say you don't know rather than guessing. Cite sources " +
       'like [1], [2].',
@@ -73,7 +75,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
   readonly name = 'chat' as const;
   readonly allowedKinds: PrincipalKind[] = ['student', 'tutor'];
   readonly modelChain: [string, ...string[]];
-  readonly promptVersion = 2;
+  readonly promptVersion = 3;
   readonly maxOutputTokens = MAX_OUTPUT_TOKENS;
   readonly temperature = TEMPERATURE;
   readonly cacheTtlSeconds = 24 * 60 * 60;
@@ -149,7 +151,7 @@ export class ChatTask implements TaskDefinition<ChatInputDto> {
       const stream = this.router.runStream(
         this.modelChain,
         {
-          system: systemPrompt(now),
+          system: systemPrompt(now, ctx.principal.kind),
           messages,
           maxOutputTokens: this.maxOutputTokens,
           temperature: this.temperature,
