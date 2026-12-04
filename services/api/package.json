@@ -23,7 +23,7 @@
     "db:seed-load": "tsx scripts/seed-load.ts",
     "rag:ingest": "tsx scripts/rag-ingest.ts",
     "rag:eval": "tsx scripts/rag-eval.ts",
-    "chat:eval": "tsx scripts/chat-eval.ts"
+    "eval:chat": "tsc -p tsconfig.eval.json && node dist-eval/scripts/chat-eval.js"
   },
   "dependencies": {
     "@apollo/server": "5.5.1",

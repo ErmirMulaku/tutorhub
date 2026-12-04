@@ -1,0 +1,10 @@
+{
+  // Compiles the eval scripts together with src/ using real tsc, so Nest's
+  // dependency injection gets `emitDecoratorMetadata` (tsx doesn't emit it).
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "outDir": "./dist-eval",
+    "rootDir": "."
+  },
+  "include": ["src/**/*.ts", "scripts/chat-eval.ts"]
+}

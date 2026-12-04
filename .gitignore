@@ -177,3 +177,7 @@ HANDOFF.md
 # Cypress failure screenshots / videos
 **/cypress/screenshots/
 **/cypress/videos/
+
+# Chat eval build output and run results
+services/api/dist-eval/
+services/api/evals/results/
