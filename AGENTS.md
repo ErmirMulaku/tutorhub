@@ -98,6 +98,40 @@ the real safety net. The `.env` hook covers Claude's file tools, not shell comma
 - Each phase started from one scoped build prompt; what was built and **how it was verified** is
   recorded per phase in the Phase log below for traceability.
 
+## AI Software Factory
+
+Claude Code agents also run in GitHub Actions, on top of the local `.claude/` setup. Everything they
+produce is a pull request or an issue that I review; nothing merges without me.
+
+**Self-healing CI** (`.github/workflows/ai-ci-fix.yml`, details and setup in `docs/ai-factory.md`):
+
+1. CI fails on a push to `master`.
+2. A guard (plain shell, no AI) decides whether to act.
+3. Claude reads the failed jobs' logs and classifies the failure:
+   - **CODE** → a test-first fix (the `tdd` skill) on `ai/fix-ci-<sha>`, opened as a PR with the
+     root cause, the fix and how it was verified;
+   - **FLAKY** or **INFRA** → no code change; an issue `CI failure on <sha>: …` labelled
+     `ci-failure`, with the evidence and the next step.
+4. A post-check enforces the rules below, then I review and merge, or close.
+
+**Safety rules**
+
+- **Trusted input only:** it reacts to CI runs from pushes to `master`, never pull-request runs
+  (the repository is public). Log text is treated as data, not instructions.
+- **No loops:** commits from `ai/*` branches or bots are skipped, and there is one attempt per
+  commit (an existing fix PR or `ci-failure` issue stops it).
+- **PR or issue only:** Claude may push only `ai/fix-ci-*`; it can't push to `master`, merge, or
+  change workflows. Branch protection on `master` is the server-side backstop.
+- **Hard limits:** an allowed-tools list, `--max-turns 40`, a 30-minute timeout, one run per commit.
+- **Least privilege:** its own AWS role (`AWS_FACTORY_ROLE_ARN`), Bedrock-only for one model,
+  assumed through OIDC from the `ai-factory` environment — separate from the deploy and eval roles.
+- **Enforced, not just asked:** a post-check closes the PR if it touches `.github/`, `.claude/`,
+  `.env*` or the evals, or skips a test; and opens an issue if Claude stopped without a result.
+- **Human merge:** I read the fix and its verification like any other PR.
+
+**How to use it:** nothing to do — it runs when `master` goes red. To try it on an old failure:
+`gh workflow run ai-ci-fix.yml -f run_id=<failed CI run id>`.
+
 ## Commit & PR convention
 
 - Commits follow Conventional Commits with a single imperative, capitalised subject ≤ 50 chars
