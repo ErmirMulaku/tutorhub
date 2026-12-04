@@ -309,7 +309,12 @@ export class PlanAndActTask implements TaskDefinition<ChatInputDto> {
       temperature: 0,
     });
     meter.add(reply, Date.now() - started);
-    return parseCheck(reply.text);
+    const check = parseCheck(reply.text);
+    if (check === undefined) {
+      // Only the start, to debug the format; never the user's data in full.
+      this.logger.warn(`plan_and_act check reply unreadable: ${reply.text.slice(0, 200)}`);
+    }
+    return check;
   }
 
   /** Builds the result (usage summed over all stages) and logs one row per stage. */

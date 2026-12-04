@@ -84,7 +84,9 @@ export function reviseMessage(problems: string[]): string {
   return (
     "TutorHub's answer checker (not the user) found these problems in your last answer:\n" +
     `${problems.map((p) => `- ${p}`).join('\n')}\n` +
-    'Write a corrected answer for the user. You may call read tools to check facts. Do not ' +
-    'propose a new booking or cancellation: anything proposed before is still pending.'
+    'Write the corrected answer for the user from scratch. Reply with ONLY that answer: do not ' +
+    'mention the checker, these problems, or that anything was corrected (no "You\'re right" or ' +
+    '"let me correct that"). You may call read tools to check facts. Do not propose a new ' +
+    'booking or cancellation: anything proposed before is still pending.'
   );
 }

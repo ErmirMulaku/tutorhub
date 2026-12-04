@@ -199,6 +199,10 @@ describe('PlanAndActTask', () => {
     const reviseCall = h.router.streamCalls[2];
     const lastMessage = reviseCall?.messages.at(-1)?.content;
     expect(typeof lastMessage === 'string' ? lastMessage : '').toContain('is a Wednesday');
+    // The fix is written as a fresh answer, never a reply to the checker (seen in eval:plan).
+    expect(typeof lastMessage === 'string' ? lastMessage : '').toContain(
+      'do not mention the checker',
+    );
     expect(reviseCall?.tools?.map((t) => t.name)).not.toContain('cancelLesson');
     // The failed check is logged.
     expect(h.rows.find((r) => r.task === 'plan_and_act.check')?.status).toBe('error');
