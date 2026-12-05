@@ -147,6 +147,7 @@ export class AiToolsController {
     const record = this.recorder(principal, res);
     const tool = this.allowedTool(principal, name, record);
     if (tool.kind !== 'write') {
+      record('denied');
       throw new BadRequestException(
         `${tool.name} is a read tool: use POST /ai/tools/:name/execute.`,
       );

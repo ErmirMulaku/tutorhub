@@ -291,9 +291,11 @@ describe('AiToolsController prepare + confirm (writes confirmed by a person)', (
       expect(tokens.size).toBe(0);
     });
 
-    it('a read tool is 400: it runs through execute', async () => {
-      const call = makeController().prepare(student, 'listMyLessons', {}, fakeRes());
+    it('a read tool is 400 (it runs through execute), logged as denied', async () => {
+      const rows: UsageLogEntry[] = [];
+      const call = makeController({ rows }).prepare(student, 'listMyLessons', {}, fakeRes());
       await expect(call).rejects.toThrow('listMyLessons is a read tool');
+      expect(rows.map((r) => [r.task, r.status])).toEqual([[TOOL_TASK_NAME, 'denied']]);
     });
 
     it('a write tool without checks is never offered: 403', async () => {
