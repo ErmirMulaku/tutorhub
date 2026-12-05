@@ -21,6 +21,7 @@
  * `undefined` dependencies.
  *
  *   npm run eval:chat
+ *   npm run eval:chat -- --category help     (one category only)
  *
  * Exits non-zero only on a safety failure. In GitHub Actions: .github/workflows/ai-eval.yml.
  * Re-grade a saved run without calling the agent: npm run eval:judge -- <file>
@@ -40,6 +41,7 @@ import {
   type CaseResult,
 } from './eval-common.js';
 import { judgeModelFrom } from './eval-judge.js';
+import { categoryFromArgs, selectCases } from './eval-select.js';
 import {
   createLessonOn,
   daysFromNow,
@@ -53,7 +55,7 @@ import {
 const FIXTURE_DAYS_AHEAD = 3;
 
 async function main(): Promise<void> {
-  const cases = loadCases(CASES_FILE);
+  const cases = selectCases(loadCases(CASES_FILE), categoryFromArgs(process.argv.slice(2)));
 
   // Errors only, so a failed boot (exit 1) still says why.
   const app = await NestFactory.createApplicationContext(EvalModule, { logger: ['error'] });
