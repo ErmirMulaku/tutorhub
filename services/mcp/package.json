@@ -2,7 +2,7 @@
   "name": "@ermulaku/mcp",
   "version": "0.0.0",
   "private": true,
-  "description": "Read-only MCP server for TutorHub: a thin bridge to the API's /ai/tools endpoints.",
+  "description": "MCP server for TutorHub (tools, resources, prompts; writes confirmed through elicitation): a thin bridge to the API.",
   "license": "MIT",
   "type": "module",
   "bin": {

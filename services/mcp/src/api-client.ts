@@ -5,7 +5,24 @@ export interface ApiTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  kind: string;
+  /** `write` tools only run through prepare + confirm. */
+  kind: 'read' | 'write';
+}
+
+/** What POST /ai/tools/:name/prepare returns when the checks pass. Nothing has changed yet. */
+export interface ApiPreparedCall {
+  tool: string;
+  isError: false;
+  summary: string;
+  token: string;
+  expiresInSec: number;
+}
+
+/** One help-center article, as GET /help/articles/:id returns it. */
+export interface ApiHelpArticle {
+  id: string;
+  title: string;
+  body: string;
 }
 
 /** What POST /ai/tools/:name/execute returns. */
@@ -30,8 +47,8 @@ export class ApiError extends Error {
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 /**
- * The only thing this package talks to: the TutorHub API's two tool
- * endpoints. It never decides who may do what — the API does.
+ * The only thing this package talks to: the TutorHub API's tool and
+ * help-article endpoints. It never decides who may do what — the API does.
  */
 export class TutorHubApi {
   constructor(
@@ -47,6 +64,29 @@ export class TutorHubApi {
     return this.request<ApiToolResult>('POST', `/ai/tools/${encodeURIComponent(name)}/execute`, {
       arguments: args,
     });
+  }
+
+  /** Runs a write tool's checks; returns a summary and a token, or the tool's error. */
+  prepareTool(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<ApiPreparedCall | (ApiToolResult & { isError: true })> {
+    return this.request('POST', `/ai/tools/${encodeURIComponent(name)}/prepare`, {
+      arguments: args,
+    });
+  }
+
+  /** Runs the write a person confirmed. The token is single-use and bound to this user. */
+  confirmTool(token: string): Promise<ApiToolResult> {
+    return this.request<ApiToolResult>('POST', '/ai/tools/confirm', { token });
+  }
+
+  listHelpArticles(): Promise<Pick<ApiHelpArticle, 'id' | 'title'>[]> {
+    return this.request('GET', '/help/articles');
+  }
+
+  getHelpArticle(id: string): Promise<ApiHelpArticle> {
+    return this.request<ApiHelpArticle>('GET', `/help/articles/${encodeURIComponent(id)}`);
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
