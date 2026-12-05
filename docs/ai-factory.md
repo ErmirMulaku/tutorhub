@@ -5,6 +5,8 @@ How the factory's GitHub Actions work, their safety rules, and the one-time setu
 - **Self-healing CI**: `.github/workflows/ai-ci-fix.yml` (this page, up to the first Troubleshooting).
 - **Step 2: @claude in issues and PRs**: `claude-implement.yml` and `claude-review.yml`
   ([below](#step-2-claude-in-issues-and-prs)).
+- **Measuring the factory**: per-run metrics and `npm run factory:report`
+  ([below](#measuring-the-factory)).
 
 The local half of the factory (skills, subagents, commands and hooks in `.claude/`) is described
 in `AGENTS.md`; `CLAUDE.md` adds the rules Claude follows when it runs in GitHub Actions.
@@ -289,8 +291,9 @@ is much cheaper). The caps bound the worst case, not the typical run:
 | Review | once per PR, plus each time `ai-review` is added       | 30 turns, 20 minutes |
 
 Nothing runs on ordinary comments or pushes: the plan and build jobs need a trigger phrase, and the
-review skips new commits. **Not measured yet:** the per-run cost. Check it after the first runs in
-AWS Cost Explorer (service Amazon Bedrock) and tighten the turn limits if needed.
+review skips new commits. Every run now records its turns and estimated cost; see
+[Measuring the factory](#measuring-the-factory) for the numbers, and AWS Cost Explorer (service
+Amazon Bedrock) for the actual bill.
 
 ### Setup (on top of the CI fix setup above)
 
@@ -334,3 +337,68 @@ after the merge — and is skipped on any PR that changes `claude-review.yml`.
 - **The review is skipped**: drafts, forks, Dependabot and bot-opened PRs are skipped by design;
   add `ai-review` for a bot-opened PR. If the job succeeds but the log says "Workflow validation
   failed", the PR changes `claude-review.yml`; that PR can't be reviewed by this workflow.
+
+## Measuring the factory
+
+Every Claude job records what it did, so turn limits and cost are decided from numbers, not
+guesses. The `--max-turns` values above are the starting point; change them from this data.
+
+### What is recorded
+
+After Claude's step, each of the four jobs (CI fix, plan, build, review) runs
+`.github/actions/factory-metrics` (checked out from `master`, so a PR can't change how it is
+measured). It reads **only** these fields from the last `result` message in
+`claude-code-action`'s `execution_file`, and writes them to `factory-metrics.json`:
+
+| Field                                      | Meaning                                                                                                                                                                                                       |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow`, `job`, `run_id`, `run_attempt` | Which run (`job`: `ci-fix`, `plan`, `build` or `review`)                                                                                                                                                      |
+| `number`, `sha`                            | The issue (plan, build), PR (review) or fix PR / `ci-failure` issue (CI fix), and the commit                                                                                                                  |
+| `outcome`                                  | `pr`, `issue`, `comment` (a plan, a review summary, or Claude explaining why it stopped), `none` (nothing produced; see `subtype`), `failed` (the post-check rejected the result, or the Claude step errored) |
+| `subtype`                                  | How Claude's session ended: `success`, `error_max_turns`, `error_during_execution` …                                                                                                                          |
+| `num_turns`, `max_turns`                   | Turns used and the limit                                                                                                                                                                                      |
+| `total_cost_usd`, `duration_ms`            | Claude Code's **estimate** at list price, and wall time                                                                                                                                                       |
+| `permission_denials`, `denied_tools`       | How many tool calls the allowed-tools list refused, by tool **name** (never the command or input)                                                                                                             |
+
+It is uploaded as the artifact **`factory-metrics`** (kept 90 days), and one row is added to the
+run's summary page. **The execution file itself is never uploaded:** it holds the session log and
+repository content, and this repository is public. When the action fails before writing it, the
+row still records the outcome, with empty numbers.
+
+### Run the report
+
+```bash
+npm run factory:report                 # last 30 days, text tables
+npm run factory:report -- --days 7     # another window
+npm run factory:report -- --json       # the raw summary, for scripts
+npm run factory:report -- --repo owner/name
+```
+
+It needs `gh` (logged in) and `unzip`, and reads only through the REST API: the
+`factory-metrics` artifacts; PRs from `ai/issue-*` and `ai/fix-ci-*` with their commits;
+`ci-failure` issues; and `claude[bot]`'s review summaries and inline comments. It prints one
+table per workflow plus totals. The summary logic (`scripts/factory-report/summarize.mjs`) is
+unit-tested with fixtures: `npm run test:scripts` (also in CI).
+
+### How to read it
+
+- **Cost per merged PR**: all plan + build runs in the window ÷ merged `ai/issue-*` PRs (for the
+  CI fix: all fix runs ÷ merged fix PRs). It is "all-in": plans that were never approved and
+  builds that failed count too. This is the number to compare with doing the change by hand.
+- **First-try success**: merged PRs whose commits are all Claude's. A PR where you pushed a fix
+  before merging counts as "had human pushes". Rising human pushes mean plans or prompts need
+  work.
+- **Max-turns hits**: runs that ended with `error_max_turns` or used every turn. Many hits on
+  a job → raise its limit (or split the work); none and a low average → lower it to cap cost.
+- **Permission denials by tool**: Claude tried a tool the allowed-tools list refuses. Repeated
+  denials of the same tool mean the list is missing something it legitimately needs (add it
+  narrowly), or the prompt invites it to try (fix the prompt).
+- **Reviews: with findings vs clean**: a reviewed PR with at least one inline comment counts as
+  "with findings". Read some clean passes too; a review that never finds anything is not
+  checking much.
+- **Costs are estimates.** `total_cost_usd` is Claude Code's calculation at Anthropic list
+  prices; the Bedrock bill (Cost Explorer) is the real number. Runs without a cost (the action
+  failed early) are counted separately.
+
+Artifacts exist only for runs after this was merged, and they expire after 90 days, so a window
+longer than that undercounts runs (PRs and issues are still counted from GitHub).
