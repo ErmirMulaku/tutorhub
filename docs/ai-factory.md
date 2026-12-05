@@ -267,9 +267,11 @@ Claude's own comments, pushes and PRs use the Claude GitHub App token (so its PR
   If Claude ends without a PR, the issue gets a comment with the run link — never silent. The plan
   job's post-check does the same when no plan was posted.
 - **`pull_request`, not `pull_request_target`.** Fork PRs get no secrets and are skipped anyway.
-  The review never installs or runs the PR's code. Note that on `pull_request` the workflow file,
-  `CLAUDE.md` and `.claude/` come from the **PR branch**: a PR could change its own review. That is
-  acceptable only because forks are skipped, so anyone who can do it already has write access.
+  The review never installs or runs the PR's code. On `pull_request` the workflow file comes from
+  the PR branch, but `claude-code-action` refuses to run unless it is identical to the copy on
+  `master` (seen on the PR that added it: "Workflow validation failed"), so a PR can't rewrite its
+  own review workflow. `CLAUDE.md` and `.claude/` are still read from the PR branch; that is
+  acceptable only because forks are skipped, so anyone who can change them already has write access.
 - **One run per issue / PR at a time** (job-level concurrency). A third queued run for the same
   issue replaces the second, which is GitHub's concurrency rule.
 
@@ -307,8 +309,9 @@ AWS Cost Explorer (service Amazon Bedrock) and tighten the turn limits if needed
   and Claude GitHub App.
 
 GitHub runs `issue_comment` workflows from the default branch, so `@claude implement` works once
-`claude-implement.yml` is on `master`. The review runs from the PR's branch, so it already runs on
-the PR that adds it.
+`claude-implement.yml` is on `master`. The review also needs its workflow file on `master` (the
+action skips with "Workflow validation failed" otherwise), so it starts with the first PR opened
+after the merge — and is skipped on any PR that changes `claude-review.yml`.
 
 ### Turn it off
 
@@ -329,4 +332,5 @@ the PR that adds it.
 - **The review job fails with "not allowed to deploy to ai-factory"**: see the environment branch
   rule above.
 - **The review is skipped**: drafts, forks, Dependabot and bot-opened PRs are skipped by design;
-  add `ai-review` for a bot-opened PR.
+  add `ai-review` for a bot-opened PR. If the job succeeds but the log says "Workflow validation
+  failed", the PR changes `claude-review.yml`; that PR can't be reviewed by this workflow.
