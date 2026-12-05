@@ -126,6 +126,7 @@ jobs:
       RUN_ID: ${{ needs.guard.outputs.run_id }}
       RUN_URL: ${{ needs.guard.outputs.run_url }}
       FIX_BRANCH: ai/fix-ci-${{ needs.guard.outputs.short_sha }}
+      MAX_TURNS: '40'
       # The same environment as CI's verify job, so Claude can run the tests.
       DATABASE_URL: postgresql://tutorhub:tutorhub@localhost:5432/tutorhub?schema=public
       JWT_SECRET: test-secret
@@ -220,12 +221,13 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Classify and fix with Claude Code
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           use_bedrock: 'true'
           claude_args: >-
             --model ${{ vars.FACTORY_MODEL_ID }}
-            --max-turns 40
+            --max-turns ${{ env.MAX_TURNS }}
             --allowedTools "Read,Glob,Grep,Edit,MultiEdit,Write,Skill,
             Bash(npm test:*),Bash(npm run lint:*),Bash(npm run typecheck:*),Bash(npm run test:e2e:*),
             Bash(npx nx run:*),Bash(npx nx run-many:*),
@@ -285,6 +287,7 @@ jobs:
 
       # Deterministic checks: the prompt asks for the rules above; this enforces them.
       - name: Check what Claude produced
+        id: postcheck
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -295,6 +298,7 @@ jobs:
           branch_exists=false
           gh api "repos/$REPO/branches/$FIX_BRANCH" >/dev/null 2>&1 && branch_exists=true
 
+          [ -n "$pr" ] && echo "number=$pr" >> "$GITHUB_OUTPUT"
           if [ "$branch_exists" = true ]; then
             compare=$(gh api "repos/$REPO/compare/$SHA...$FIX_BRANCH")
             files=$(jq -r '.files[].filename' <<<"$compare")
@@ -306,6 +310,7 @@ jobs:
               [ -n "$bad_files" ] && reason="$reason Forbidden files: $(tr '\n' ' ' <<<"$bad_files")."
               [ -n "$skips" ] && reason="$reason It skipped or disabled a test."
               echo "::error::$reason"
+              echo "outcome=failed" >> "$GITHUB_OUTPUT"
               if [ -n "$pr" ]; then
                 gh pr close "$pr" --repo "$REPO" --delete-branch --comment "$reason Run: $GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
               else
@@ -314,14 +319,44 @@ jobs:
               exit 1
             fi
             echo "Fix PR: ${pr:-none yet} on $FIX_BRANCH ($(echo "$files" | wc -l) files)." >> "$GITHUB_STEP_SUMMARY"
+            echo "outcome=$([ -n "$pr" ] && echo pr || echo none)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           issues=$(gh issue list --repo "$REPO" --state all --label ci-failure --search "$SHORT_SHA in:title" --json number --jq length)
           if [ "$issues" = "0" ]; then
             # Never leave a failure silent: Claude stopped without a PR or an issue.
+            echo "outcome=none" >> "$GITHUB_OUTPUT"
             gh issue create --repo "$REPO" --label ci-failure \
               --title "CI failure on $SHORT_SHA: the AI CI fix job did not finish" \
               --body "CI failed on $SHA ($RUN_URL). The AI CI fix job ($GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID) ended without a fix PR or an issue (limits reached or an error). Please look at the failed run by hand."
           fi
+          [ "$issues" = "0" ] || echo "outcome=issue" >> "$GITHUB_OUTPUT"
+          echo "number=$(gh issue list --repo "$REPO" --state all --label ci-failure --search "$SHORT_SHA in:title" --json number --jq '.[0].number // empty')" >> "$GITHUB_OUTPUT"
           echo "Outcome: ci-failure issue for $SHORT_SHA." >> "$GITHUB_STEP_SUMMARY"
+
+      # Measuring the factory (docs/ai-factory.md): whitelisted numbers only, never
+      # the execution file. The action comes from master, because the workspace
+      # holds the failing commit, which may predate it.
+      - name: Get the metrics action from master
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/actions
+          path: .factory-actions
+          persist-credentials: false
+
+      - name: Record metrics
+        if: always()
+        continue-on-error: true
+        uses: ./.factory-actions/.github/actions/factory-metrics
+        with:
+          job: ci-fix
+          number: ${{ steps.postcheck.outputs.number }}
+          sha: ${{ needs.guard.outputs.sha }}
+          outcome: ${{ steps.postcheck.outputs.outcome || 'none' }}
+          claude-outcome: ${{ steps.claude.outcome }}
+          max-turns: ${{ env.MAX_TURNS }}
+          execution-file: ${{ steps.claude.outputs.execution_file }}
