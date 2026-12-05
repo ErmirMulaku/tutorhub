@@ -74,6 +74,10 @@ jobs:
       - name: Test
         run: npx nx run-many -t test
 
+      # Repo scripts outside Nx projects (e.g. the factory report's summary).
+      - name: Test scripts
+        run: npm run test:scripts
+
       - name: Build
         run: npx nx run-many -t build
 

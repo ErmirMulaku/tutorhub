@@ -1,0 +1,91 @@
+name: Factory metrics
+description: >-
+  Records one AI Software Factory run: reads only whitelisted fields from
+  claude-code-action's execution file, writes factory-metrics.json, uploads it
+  as the "factory-metrics" artifact (90 days) and adds a row to the run summary.
+  The execution file itself is never uploaded: it holds logs and repo content,
+  and this repository is public. See docs/ai-factory.md → "Measuring the factory".
+
+inputs:
+  job:
+    description: 'Factory job: ci-fix, plan, build or review'
+    required: true
+  number:
+    description: Issue or PR number (empty when there is none)
+    required: false
+    default: ''
+  sha:
+    description: Commit the run worked on
+    required: true
+  outcome:
+    description: 'What the run produced: pr, issue, comment, none or failed'
+    required: true
+  claude-outcome:
+    description: The Claude step's outcome (success, failure, cancelled, skipped)
+    required: false
+    default: ''
+  max-turns:
+    description: The --max-turns the run had
+    required: true
+  execution-file:
+    description: The claude-code-action execution_file output (may be empty)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Write factory-metrics.json
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        NUMBER: ${{ inputs.number }}
+        SHA: ${{ inputs.sha }}
+        OUTCOME: ${{ inputs.outcome }}
+        CLAUDE_OUTCOME: ${{ inputs.claude-outcome }}
+        MAX_TURNS: ${{ inputs.max-turns }}
+        EXECUTION_FILE: ${{ inputs.execution-file }}
+      run: |
+        set -uo pipefail
+        dir="$RUNNER_TEMP/factory-metrics"; mkdir -p "$dir"
+        [[ "$NUMBER" =~ ^[0-9]+$ ]] || NUMBER=""
+        [[ "$MAX_TURNS" =~ ^[0-9]+$ ]] || MAX_TURNS=""
+        case "$OUTCOME" in pr|issue|comment|none|failed) ;; *) OUTCOME=none ;; esac
+        # Nothing produced because the Claude step itself failed (not a limit).
+        if [ "$OUTCOME" = none ] && [ "$CLAUDE_OUTCOME" = failure ]; then OUTCOME=failed; fi
+
+        # Only the last "result" message; only the fields below leave this step.
+        result='{}'
+        if [ -n "$EXECUTION_FILE" ] && [ -s "$EXECUTION_FILE" ]; then
+          result=$(jq -c '[.[] | select(.type == "result")] | last // {}' "$EXECUTION_FILE" 2>/dev/null || echo '{}')
+        fi
+
+        jq -n --argjson r "$result" \
+          --arg workflow "$GITHUB_WORKFLOW" --arg job "$JOB" --arg number "$NUMBER" \
+          --arg sha "$SHA" --arg outcome "$OUTCOME" --arg max "$MAX_TURNS" \
+          --arg run_id "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+          --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+          def num: if . == "" then null else tonumber end;
+          ($r.permission_denials // []) as $d
+          | {
+              workflow: $workflow, job: $job, run_id: ($run_id | num), run_attempt: ($attempt | num),
+              number: ($number | num), sha: $sha, outcome: $outcome,
+              subtype: ($r.subtype // null), num_turns: ($r.num_turns // null), max_turns: ($max | num),
+              total_cost_usd: ($r.total_cost_usd // null), duration_ms: ($r.duration_ms // null),
+              permission_denials: ($d | length),
+              denied_tools: ($d | map(.tool_name // "unknown") | group_by(.) | map({key: .[0], value: length}) | from_entries),
+              recorded_at: $at
+            }' > "$dir/factory-metrics.json"
+
+        jq -r '"| Workflow | Job | # | Outcome | Turns | Cost (est.) | Duration | Denials |",
+               "| --- | --- | --- | --- | --- | --- | --- | --- |",
+               "| \(.workflow) | \(.job) | \(.number // "–") | \(.outcome) | \(.num_turns // "–") / \(.max_turns // "–")\(if .subtype == "error_max_turns" then " ⚠️ max" else "" end) | \(if .total_cost_usd then "$" + (.total_cost_usd * 100 | round / 100 | tostring) else "–" end) | \(if .duration_ms then (.duration_ms / 1000 | round | tostring) + " s" else "–" end) | \(.permission_denials)\(if .permission_denials > 0 then " (" + (.denied_tools | keys | join(", ")) + ")" else "" end) |"' \
+          "$dir/factory-metrics.json" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload factory-metrics
+      uses: actions/upload-artifact@v4
+      with:
+        name: factory-metrics
+        path: ${{ runner.temp }}/factory-metrics/factory-metrics.json
+        retention-days: 90
+        if-no-files-found: warn

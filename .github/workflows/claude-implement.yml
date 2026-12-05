@@ -130,6 +130,7 @@ jobs:
       id-token: write # OIDC: the AWS role, and the Claude GitHub App token
     env:
       ISSUE: ${{ needs.guard.outputs.issue }}
+      MAX_TURNS: '25'
     steps:
       - name: Check the repository variables
         env:
@@ -174,12 +175,13 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Plan with Claude Code
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           use_bedrock: 'true'
           claude_args: >-
             --model ${{ vars.FACTORY_MODEL_ID }}
-            --max-turns 25
+            --max-turns ${{ env.MAX_TURNS }}
             --allowedTools "Read,Glob,Grep,Skill,
             Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),
             Bash(gh issue comment ${{ needs.guard.outputs.issue }}:*)"
@@ -212,6 +214,7 @@ jobs:
             Keep it short: a reviewer should read it in two minutes.
 
       - name: Label the issue, or say the plan is missing
+        id: postcheck
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -223,15 +226,42 @@ jobs:
             --jq '.[] | select(.user.login == "claude[bot]" and (.body | startswith("## 🤖 Plan"))) | .created_at' \
             | awk -v since="$STARTED_AT" '$0 > since' | tail -n 1)
           if [ -n "$plan" ]; then
+            echo "outcome=comment" >> "$GITHUB_OUTPUT"
             gh label create ai-plan --repo "$REPO" --color 5319E7 --description "Claude posted a plan for this issue" --force
             gh issue edit "$ISSUE" --repo "$REPO" --add-label ai-plan
             echo "Plan posted on #$ISSUE." >> "$GITHUB_STEP_SUMMARY"
           else
+            echo "outcome=none" >> "$GITHUB_OUTPUT"
             gh issue comment "$ISSUE" --repo "$REPO" \
               --body "The planning job ended without posting a plan (limits reached or an error). Run: $GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
             echo "::error::No plan comment was posted."
             exit 1
           fi
+
+      # Measuring the factory (docs/ai-factory.md): whitelisted numbers only, never
+      # the execution file. The action comes from master, like this workflow.
+      - name: Get the metrics action from master
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/actions
+          path: .factory-actions
+          persist-credentials: false
+
+      - name: Record metrics
+        if: always()
+        continue-on-error: true
+        uses: ./.factory-actions/.github/actions/factory-metrics
+        with:
+          job: plan
+          number: ${{ needs.guard.outputs.issue }}
+          sha: ${{ github.sha }}
+          outcome: ${{ steps.postcheck.outputs.outcome || 'none' }}
+          claude-outcome: ${{ steps.claude.outcome }}
+          max-turns: ${{ env.MAX_TURNS }}
+          execution-file: ${{ steps.claude.outputs.execution_file }}
 
   build:
     name: Build the approved plan (Claude Code)
@@ -253,6 +283,7 @@ jobs:
       ISSUE: ${{ needs.guard.outputs.issue }}
       BRANCH: ${{ needs.guard.outputs.branch }}
       PLAN_ID: ${{ needs.guard.outputs.plan_id }}
+      MAX_TURNS: '80'
       # The same environment as CI's verify job, so Claude can run the tests.
       DATABASE_URL: postgresql://tutorhub:tutorhub@localhost:5432/tutorhub?schema=public
       JWT_SECRET: test-secret
@@ -283,6 +314,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
+      - name: Note the start time (to find Claude's comments afterwards)
+        run: echo "STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
       - name: Check the repository variables
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -319,7 +353,6 @@ jobs:
           } > .ai-issue/issue.md
           rm .ai-issue/issue.json
           gh api "repos/$REPO/issues/comments/$PLAN_ID" --jq .body > .ai-issue/plan.md
-          echo "PLAN_URL=$(gh api "repos/$REPO/issues/comments/$PLAN_ID" --jq .html_url)" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -343,12 +376,13 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Build with Claude Code
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           use_bedrock: 'true'
           claude_args: >-
             --model ${{ vars.FACTORY_MODEL_ID }}
-            --max-turns 80
+            --max-turns ${{ env.MAX_TURNS }}
             --allowedTools "Read,Glob,Grep,Edit,MultiEdit,Write,Skill,
             Bash(npm test:*),Bash(npm run lint:*),Bash(npm run typecheck:*),Bash(npm run test:e2e:*),
             Bash(npx nx run:*),Bash(npx nx run-many:*),
@@ -380,7 +414,8 @@ jobs:
                "Closes #${{ needs.guard.outputs.issue }}", **Summary** (what and why; the root cause for
                a bug), **Changes** (per file or area), **Verification** (each command and its result, and
                the test you saw fail first), **Not verified** (anything you couldn't run, e.g. Kafka or
-               AWS), the approved plan link $PLAN_URL, and "Opened by the @claude implement workflow;
+               AWS), "Approved plan: ${{ github.server_url }}/${{ github.repository }}/issues/${{ needs.guard.outputs.issue }}#issuecomment-${{ needs.guard.outputs.plan_id }}",
+               and "Opened by the @claude implement workflow;
                a human must review and merge."
 
             If the plan turns out to be wrong or impossible within the rules or your limits, don't push
@@ -396,6 +431,7 @@ jobs:
 
       # Deterministic checks: the prompt asks for the rules above; this enforces them.
       - name: Check what Claude produced
+        id: postcheck
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -423,6 +459,7 @@ jobs:
               [ -n "$skips" ] && reason="$reason It skipped or disabled a test."
               [ -n "$wrong_base" ] && reason="$reason The PR targets '$wrong_base', not master."
               echo "::error::$reason"
+              echo "outcome=failed" >> "$GITHUB_OUTPUT"
               if [ -n "$pr" ]; then
                 gh pr close "$pr" --repo "$REPO" --delete-branch --comment "$reason Run: $run_url"
               else
@@ -432,16 +469,49 @@ jobs:
               exit 1
             fi
             if [ -z "$pr" ]; then
+              echo "outcome=none" >> "$GITHUB_OUTPUT"
               gh issue comment "$ISSUE" --repo "$REPO" \
                 --body "The build pushed \`$BRANCH\` but ended without opening a PR (limits reached or an error). Run: $run_url"
               echo "Branch $BRANCH pushed without a PR." >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
             echo "PR #$pr on $BRANCH ($(wc -l <<<"$files") files)." >> "$GITHUB_STEP_SUMMARY"
+            echo "outcome=pr" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
+          # Did Claude explain on the issue why it stopped (allowed by the prompt)?
+          explained=$(gh api --paginate "repos/$REPO/issues/$ISSUE/comments" \
+            --jq '.[] | select(.user.login == "claude[bot]" and (.body | startswith("## 🤖 Plan") | not)) | .created_at' \
+            | awk -v since="$STARTED_AT" '$0 > since' | tail -n 1)
+          echo "outcome=$([ -n "$explained" ] && echo comment || echo none)" >> "$GITHUB_OUTPUT"
 
           # Never leave the issue silent: Claude stopped without a branch or a PR.
           gh issue comment "$ISSUE" --repo "$REPO" \
             --body "The build ended without a PR (see Claude's comment above if it explained why, otherwise limits were reached or an error happened). Run: $run_url"
           echo "Outcome: no PR for #$ISSUE." >> "$GITHUB_STEP_SUMMARY"
+
+      # Measuring the factory (docs/ai-factory.md): whitelisted numbers only, never
+      # the execution file. The action comes from master, like this workflow.
+      - name: Get the metrics action from master
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/actions
+          path: .factory-actions
+          persist-credentials: false
+
+      - name: Record metrics
+        if: always()
+        continue-on-error: true
+        uses: ./.factory-actions/.github/actions/factory-metrics
+        with:
+          job: build
+          number: ${{ needs.guard.outputs.issue }}
+          sha: ${{ github.sha }}
+          outcome: ${{ steps.postcheck.outputs.outcome || 'none' }}
+          claude-outcome: ${{ steps.claude.outcome }}
+          max-turns: ${{ env.MAX_TURNS }}
+          execution-file: ${{ steps.claude.outputs.execution_file }}

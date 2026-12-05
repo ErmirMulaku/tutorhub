@@ -55,7 +55,11 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MAX_TURNS: '30'
     steps:
+      - name: Note the start time (to find Claude's comments afterwards)
+        run: echo "STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
       - name: Check the repository variables
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -80,12 +84,13 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Review with Claude Code
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           use_bedrock: 'true'
           claude_args: >-
             --model ${{ vars.FACTORY_MODEL_ID }}
-            --max-turns 30
+            --max-turns ${{ env.MAX_TURNS }}
             --allowedTools "Read,Glob,Grep,Task,Agent,
             Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),
             Bash(gh pr view ${{ github.event.pull_request.number }}:*),
@@ -141,3 +146,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: gh api -X DELETE "repos/$REPO/issues/$PR/labels/ai-review" || true
+
+      - name: Check whether the review was posted
+        id: postcheck
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          posted=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "claude[bot]" and (.body | startswith("## 🤖 Claude review"))) | .created_at' \
+            | awk -v since="$STARTED_AT" '$0 > since' | tail -n 1)
+          echo "outcome=$([ -n "$posted" ] && echo comment || echo none)" >> "$GITHUB_OUTPUT"
+
+      # Measuring the factory (docs/ai-factory.md): whitelisted numbers only, never
+      # the execution file. The action comes from master, not from the PR under review.
+      - name: Get the metrics action from master
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/actions
+          path: .factory-actions
+          persist-credentials: false
+
+      - name: Record metrics
+        if: always()
+        continue-on-error: true
+        uses: ./.factory-actions/.github/actions/factory-metrics
+        with:
+          job: review
+          number: ${{ github.event.pull_request.number }}
+          sha: ${{ github.event.pull_request.head.sha }}
+          outcome: ${{ steps.postcheck.outputs.outcome || 'none' }}
+          claude-outcome: ${{ steps.claude.outcome }}
+          max-turns: ${{ env.MAX_TURNS }}
+          execution-file: ${{ steps.claude.outputs.execution_file }}
