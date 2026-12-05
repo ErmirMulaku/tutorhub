@@ -3,17 +3,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { LruCache } from '../cache/lru-cache.js';
 import { EmbeddingsService } from './embeddings.service.js';
+import { chunkId } from './help-chunks.js';
+import type { SearchHit, SearchIndex } from './search-index.js';
 
 /** Same question asked repeatedly shouldn't re-embed every time. */
 const EMBEDDING_CACHE_CAPACITY = 500;
-
-export interface RetrievedChunk {
-  articleId: string;
-  title: string;
-  chunkIndex: number;
-  text: string;
-  distance: number;
-}
 
 interface ChunkMetadata {
   articleId: string;
@@ -24,7 +18,8 @@ interface ChunkMetadata {
 
 /** Embeds a question and finds the `k` closest help-article chunks in S3 Vectors. */
 @Injectable()
-export class RetrieverService {
+export class VectorIndex implements SearchIndex {
+  readonly name = 'vector' as const;
   private readonly client: S3VectorsClient;
   private readonly bucket: string;
   private readonly index: string;
@@ -41,7 +36,7 @@ export class RetrieverService {
     this.index = config.getOrThrow<string>('S3_VECTOR_INDEX');
   }
 
-  async search(question: string, k = 4): Promise<RetrievedChunk[]> {
+  async search(question: string, k = 4): Promise<SearchHit[]> {
     const normalized = question.trim().toLowerCase();
     let queryEmbedding = this.embeddingCache.get(normalized);
     if (queryEmbedding === undefined) {
@@ -63,6 +58,7 @@ export class RetrieverService {
     return (response.vectors ?? []).map((vector) => {
       const metadata = vector.metadata as unknown as ChunkMetadata;
       return {
+        id: chunkId(metadata),
         articleId: metadata.articleId,
         title: metadata.title,
         chunkIndex: metadata.chunkIndex,

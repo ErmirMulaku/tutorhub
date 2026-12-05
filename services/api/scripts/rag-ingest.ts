@@ -10,9 +10,8 @@ import 'dotenv/config';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
-import { loadHelpArticles } from '../src/ai-gateway/rag/articles.js';
-import { chunkArticle } from '../src/ai-gateway/rag/chunker.js';
 import { EmbeddingsService } from '../src/ai-gateway/rag/embeddings.service.js';
+import { loadHelpChunks } from '../src/ai-gateway/rag/help-chunks.js';
 import { promisePool } from '../src/ai-gateway/rag/promise-pool.js';
 import { RagModule } from '../src/ai-gateway/rag/rag.module.js';
 import { VectorStoreService } from '../src/ai-gateway/rag/vector-store.service.js';
@@ -27,9 +26,11 @@ async function main(): Promise<void> {
   const embeddings = app.get(EmbeddingsService);
   const vectorStore = app.get(VectorStoreService);
 
-  const articles = await loadHelpArticles();
-  const chunks = articles.flatMap((article) => chunkArticle(article));
-  console.log(`${articles.length} articles -> ${chunks.length} chunks`);
+  // The same chunks (and ids) the keyword index builds at startup.
+  const chunks = await loadHelpChunks();
+  console.log(
+    `${new Set(chunks.map((c) => c.articleId)).size} articles -> ${chunks.length} chunks`,
+  );
 
   const embedded = await promisePool(chunks, EMBED_CONCURRENCY, async (chunk) => ({
     ...chunk,
