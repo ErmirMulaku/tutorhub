@@ -265,6 +265,19 @@ describe('AI tool endpoints (e2e)', () => {
       await confirm(studentAToken, token).expect(400);
     });
 
+    it('two confirms of one token at the same moment: one runs, one is 400', async () => {
+      const prepared = await prepare(studentBToken, 'cancelLesson', { bookingId: bookingBId });
+      const { token } = prepared.body as { token: string };
+
+      const [first, second] = await Promise.all([
+        confirm(studentBToken, token),
+        confirm(studentBToken, token),
+      ]);
+
+      expect([first.status, second.status].sort()).toEqual([201, 400]);
+      expect(await statusOf(bookingBId)).toBe('CANCELLED');
+    });
+
     it('an unknown token is 400', async () => {
       await confirm(studentAToken, 'not-a-real-token').expect(400);
     });

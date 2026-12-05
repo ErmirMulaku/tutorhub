@@ -38,9 +38,11 @@ describe('ConfirmationService', () => {
     const service = new ConfirmationService(fakeRedis());
     const token = await service.create(pending);
 
-    await service.invalidate(token);
+    expect(await service.invalidate(token)).toBe(true);
 
     expect(await service.get(token)).toBeNull();
+    // Only the first invalidate wins: callers use this to run a tool at most once.
+    expect(await service.invalidate(token)).toBe(false);
   });
 
   it('returns null for an unknown token', async () => {

@@ -254,8 +254,9 @@ describe('AiGatewayController.confirm', () => {
       create: () => Promise.resolve(''),
       get: () => Promise.resolve(stored),
       invalidate: (token: string) => {
+        const first = !invalidated.includes(token);
         invalidated.push(token);
-        return Promise.resolve();
+        return Promise.resolve(first);
       },
     } as unknown as ConfirmationService;
     return { service, invalidated };
@@ -322,6 +323,29 @@ describe('AiGatewayController.confirm', () => {
     });
 
     await expect(controller.confirm(tutor, { token: 'tok' })).rejects.toThrow(ForbiddenException);
+  });
+
+  it('two confirms of one token at the same moment run the tool once', async () => {
+    const executed: string[] = [];
+    const { service } = makeConfirmations(pending);
+    const controller = makeController(fakeLimits(), {
+      confirmations: service,
+      tools: makeTools({
+        ...bookLessonTool,
+        execute: () => {
+          executed.push('bookLesson');
+          return Promise.resolve({ id: 'b1', status: 'PENDING' });
+        },
+      }),
+    });
+
+    const results = await Promise.allSettled([
+      controller.confirm(student, { token: 'tok' }),
+      controller.confirm(student, { token: 'tok' }),
+    ]);
+
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(executed).toEqual(['bookLesson']);
   });
 
   it('executes the tool and invalidates the token for the real owner', async () => {

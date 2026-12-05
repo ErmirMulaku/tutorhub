@@ -219,7 +219,10 @@ export class AiToolsController {
     }
     const tool = this.allowedTool(principal, pending.toolName, record);
     await this.checkRate(principal, res, record);
-    await this.confirmations.invalidate(token);
+    // Only the request that actually deletes the token runs the tool.
+    if (!(await this.confirmations.invalidate(token))) {
+      throw new BadRequestException(CONFIRMATION_GONE);
+    }
 
     let result: unknown;
     try {

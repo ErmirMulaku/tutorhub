@@ -49,9 +49,13 @@ export class ConfirmationService {
     return raw === null ? null : (JSON.parse(raw) as StoredConfirmation);
   }
 
-  /** Single-use: call once ownership/RBAC are confirmed, right before executing the tool. */
-  async invalidate(token: string): Promise<void> {
-    await this.redis.del(key(token));
+  /**
+   * Single-use: call once ownership/RBAC are confirmed, right before executing
+   * the tool, and run it only if this returns `true`. Redis DEL is atomic, so of
+   * two concurrent confirms of one token exactly one gets `true`.
+   */
+  async invalidate(token: string): Promise<boolean> {
+    return (await this.redis.del(key(token))) === 1;
   }
 }
 

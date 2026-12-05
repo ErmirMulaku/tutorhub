@@ -95,10 +95,8 @@ function fakeConfirmations(store = new Map<string, StoredConfirmation>()): Confi
       return Promise.resolve(token);
     },
     get: (token: string) => Promise.resolve(store.get(token) ?? null),
-    invalidate: (token: string) => {
-      store.delete(token);
-      return Promise.resolve();
-    },
+    // Like Redis DEL: true only for the call that actually removed it.
+    invalidate: (token: string) => Promise.resolve(store.delete(token)),
   } as unknown as ConfirmationService;
 }
 
@@ -369,6 +367,20 @@ describe('AiToolsController prepare + confirm (writes confirmed by a person)', (
       await expect(controller.confirm(student, { token: 'tok' }, fakeRes())).rejects.toThrow(
         'This confirmation has expired or was already used.',
       );
+      expect(executed).toEqual(['bookLesson']);
+    });
+
+    it('two confirms at the same moment: the tool runs once, the other is 400', async () => {
+      const executed: string[] = [];
+      const tokens = pendingFor(student);
+      const controller = makeController({ executed, tokens });
+
+      const results = await Promise.allSettled([
+        controller.confirm(student, { token: 'tok' }, fakeRes()),
+        controller.confirm(student, { token: 'tok' }, fakeRes()),
+      ]);
+
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
       expect(executed).toEqual(['bookLesson']);
     });
 

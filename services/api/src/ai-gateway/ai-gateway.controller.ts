@@ -335,7 +335,10 @@ export class AiGatewayController {
     if (tool === undefined || !tool.allowedKinds.includes(principal.kind)) {
       throw new ForbiddenException(`${principal.kind} may not run tool: ${pending.toolName}`);
     }
-    await this.confirmations.invalidate(dto.token);
+    // Only the request that actually deletes the token runs the tool.
+    if (!(await this.confirmations.invalidate(dto.token))) {
+      throw new BadRequestException('This confirmation has expired or was already used.');
+    }
 
     let result: unknown;
     try {
