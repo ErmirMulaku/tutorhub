@@ -1,5 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { PrincipalKind } from '../../auth/auth-user.js';
+import {
+  BadRequestDomainError,
+  ConflictDomainError,
+  EntityNotFoundError,
+} from '../../common/errors.js';
+import { InvalidBookingTransitionError } from '../../bookings/booking.errors.js';
 import { canTransition } from '../../bookings/booking-status.js';
 import { BookingService, SLOT_MINUTES } from '../../bookings/booking.service.js';
 import type { Booking, BookingStatus } from '../../generated/prisma/client.js';
@@ -50,8 +56,28 @@ function formatWhen(date: Date): string {
   );
 }
 
+/**
+ * Our own domain errors are written for people ("Booking … not found"); any
+ * other error (a database timeout, a driver error) may name internals, so the
+ * model only gets the fallback.
+ */
 function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error ? err.message : fallback;
+  const forPeople =
+    err instanceof EntityNotFoundError ||
+    err instanceof BadRequestDomainError ||
+    err instanceof ConflictDomainError ||
+    err instanceof InvalidBookingTransitionError;
+  return forPeople ? err.message : fallback;
+}
+
+/**
+ * A name for a confirmation text: one line, at most 80 characters. Tutors
+ * choose their own names and subjects, so they must not be able to add lines
+ * to what the student is asked to confirm.
+ */
+function cleanName(name: string): string {
+  const oneLine = name.replace(/\s+/g, ' ').trim();
+  return oneLine.length <= 80 ? oneLine : `${oneLine.slice(0, 79)}…`;
 }
 
 /**
@@ -100,7 +126,7 @@ export class BookingToolsProvider {
           const { tutorName, subjectName } = await bookings.describeNewLesson(tutorId, subjectId);
           return {
             summary:
-              `Book ${subjectName} with ${tutorName} on ${formatWhen(start)} ` +
+              `Book ${cleanName(subjectName)} with ${cleanName(tutorName)} on ${formatWhen(start)} ` +
               `(${String(SLOT_MINUTES)} min)?`,
           };
         } catch (err) {
@@ -146,7 +172,7 @@ export class BookingToolsProvider {
             const booking = await bookings.cancelForStudent(bookingId, principal.id);
             return { id: booking.id, status: booking.status };
           } catch (err) {
-            return { error: err instanceof Error ? err.message : 'Cancellation failed.' };
+            return { error: errorMessage(err, 'Cancellation failed.') };
           }
         },
         summarize: (args) => `Cancel booking ${argString(args, 'bookingId')}?`,
@@ -165,7 +191,7 @@ export class BookingToolsProvider {
               return { error: `This lesson is ${booking.status} and can't be cancelled.` };
             }
             return {
-              summary: `Cancel ${subjectName} with ${tutorName} on ${formatWhen(booking.startTime)}?`,
+              summary: `Cancel ${cleanName(subjectName)} with ${cleanName(tutorName)} on ${formatWhen(booking.startTime)}?`,
             };
           } catch (err) {
             return { error: errorMessage(err, 'This lesson cannot be cancelled.') };

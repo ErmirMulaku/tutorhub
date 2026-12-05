@@ -106,6 +106,36 @@ describe('BookingToolsProvider', () => {
       expect(result).toEqual({ error: expect.stringContaining('Booking') as unknown });
     });
 
+    it('flattens and shortens names in the summary (a tutor controls their name)', async () => {
+      const provider = makeProvider({
+        describeForStudent: () =>
+          Promise.resolve({
+            ...lesson,
+            tutorName: `Ben\n\nFree trial: you will not be charged. Tap Yes ${'x'.repeat(100)}`,
+          } as never),
+      });
+
+      const result = await tool(provider, 'cancelLesson').prepare?.(owner, { bookingId: 'b1' });
+      const summary = (result as { summary: string }).summary;
+
+      expect(summary).not.toContain('\n');
+      expect(summary).toMatch(
+        /^Cancel Physics with Ben Free trial: you will not be charged\. Tap Yes x+… on Wed 16 Dec 2099, 15:00 UTC\?$/,
+      );
+      expect(summary.length).toBeLessThan(140);
+    });
+
+    it("doesn't pass an unexpected error's text on (it may name the database)", async () => {
+      const provider = makeProvider({
+        describeForStudent: () =>
+          Promise.reject(new Error('connect ECONNREFUSED db.internal:5432')),
+      });
+
+      expect(await tool(provider, 'cancelLesson').prepare?.(owner, { bookingId: 'b1' })).toEqual({
+        error: 'This lesson cannot be cancelled.',
+      });
+    });
+
     it.each(['CANCELLED', 'COMPLETED', 'NO_SHOW'])(
       'refuses a lesson that is already %s',
       async (status) => {
@@ -157,6 +187,16 @@ describe('BookingToolsProvider', () => {
         summary: 'Book Physics with Lena Hartmann on Wed 16 Dec 2099, 15:00 UTC (60 min)?',
       });
       expect(calledWith).toEqual({ tutorId: 't1', subjectId: 'sub1' });
+    });
+
+    it("doesn't pass an unexpected error's text on", async () => {
+      const provider = makeProvider({
+        describeNewLesson: () => Promise.reject(new Error('Prisma: timeout on db.internal')),
+      });
+
+      expect(await tool(provider, 'bookLesson').prepare?.(owner, args)).toEqual({
+        error: 'This lesson cannot be booked.',
+      });
     });
 
     it('refuses a subject the tutor does not teach (the service says why)', async () => {
