@@ -1,7 +1,8 @@
 // Direct tool endpoints (/ai/tools), end to end: real HTTP stack, JWTs,
 // Postgres and Redis. These are what the TutorHub MCP server (services/mcp)
 // calls, so this suite proves an MCP client gets exactly the chat's
-// permissions: role-filtered read tools, no writes, own data only, rate limit.
+// permissions: role-filtered tools, writes only after prepare + confirm with a
+// single-use token, own data only, rate limit.
 // Only database tools are called, so no AWS is needed.
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
@@ -44,6 +45,7 @@ describe('AI tool endpoints (e2e)', () => {
   let bookingAId = '';
   let bookingBId = '';
   let studentAToken = '';
+  let studentBToken = '';
   let studentCToken = '';
   let tutorToken = '';
 
@@ -119,6 +121,7 @@ describe('AI tool endpoints (e2e)', () => {
       return (res.body as { accessToken: string }).accessToken;
     };
     studentAToken = await login('/auth/dev-login', studentA.email);
+    studentBToken = await login('/auth/dev-login', studentB.email);
     studentCToken = await login('/auth/dev-login', studentC.email);
     tutorToken = await login('/auth/tutor/dev-login', tutor.email);
   });
@@ -145,19 +148,21 @@ describe('AI tool endpoints (e2e)', () => {
     expect((res.body as ToolSummary[]).map((t) => t.name)).toEqual(['search_help_articles']);
   });
 
-  it('a student sees the read tools with their input schemas, and no write tool', async () => {
+  it('a student sees their tools with input schemas, writes marked kind: write', async () => {
     const res = await http().get('/ai/tools').set('authorization', `Bearer ${studentAToken}`);
     const tools = res.body as ToolSummary[];
-    expect(tools.map((t) => t.name).sort()).toEqual([
-      'getAvailability',
-      'listMyLessons',
-      'searchTutors',
-      'search_help_articles',
+    expect(tools.map((t) => `${t.name}:${t.kind}`).sort()).toEqual([
+      'bookLesson:write',
+      'cancelLesson:write',
+      'getAvailability:read',
+      'listMyLessons:read',
+      'searchTutors:read',
+      'search_help_articles:read',
     ]);
-    expect(tools.every((t) => t.kind === 'read' && t.inputSchema['type'] === 'object')).toBe(true);
+    expect(tools.every((t) => t.inputSchema['type'] === 'object')).toBe(true);
   });
 
-  it('a write tool is never run: 403, and no booking is created', async () => {
+  it('a write tool never runs through execute: 403, and no booking is created', async () => {
     const before = await prisma.booking.count({ where: { tutorId } });
     const res = await run(studentAToken, 'bookLesson', {
       tutorId,
@@ -166,7 +171,7 @@ describe('AI tool endpoints (e2e)', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((res.body as { message: string }).message).toContain("Write tools can't run here yet");
+    expect((res.body as { message: string }).message).toContain("Write tools don't run");
     expect(await prisma.booking.count({ where: { tutorId } })).toBe(before);
   });
 
@@ -194,6 +199,84 @@ describe('AI tool endpoints (e2e)', () => {
     });
     // From the tests above: bookLesson (denied) and listMyLessons (ok).
     expect(rows.map((r) => r.status).sort()).toEqual(['denied', 'ok']);
+  });
+
+  describe('writes: prepare, then confirm', () => {
+    const prepare = (token: string, tool: string, args: Record<string, unknown>): request.Test =>
+      http()
+        .post(`/ai/tools/${tool}/prepare`)
+        .set('authorization', `Bearer ${token}`)
+        .send({ arguments: args });
+    const confirm = (token: string, confirmationToken: string): request.Test =>
+      http()
+        .post('/ai/tools/confirm')
+        .set('authorization', `Bearer ${token}`)
+        .send({ token: confirmationToken });
+    const statusOf = async (id: string): Promise<string | undefined> =>
+      (await prisma.booking.findUnique({ where: { id } }))?.status;
+
+    it('prepare describes the lesson by name and changes nothing', async () => {
+      const res = await prepare(studentAToken, 'cancelLesson', { bookingId: bookingAId });
+
+      expect(res.status).toBe(201);
+      const body = res.body as { isError: boolean; summary: string; token: string };
+      expect(body.isError).toBe(false);
+      expect(body.summary).toMatch(
+        /^Cancel Test Maths with Test Tutor on \w{3} \d+ \w{3} \d{4}, 09:00 UTC\?$/,
+      );
+      expect(body.token).toEqual(expect.any(String));
+      expect(await statusOf(bookingAId)).toBe('PENDING');
+    });
+
+    it("prepare refuses another student's booking, with no token", async () => {
+      const res = await prepare(studentAToken, 'cancelLesson', { bookingId: bookingBId });
+      expect(res.body).toMatchObject({ isError: true, result: { error: expect.any(String) } });
+      expect(res.body).not.toHaveProperty('token');
+    });
+
+    it('prepare refuses a lesson in the past', async () => {
+      const res = await prepare(studentAToken, 'bookLesson', {
+        tutorId,
+        subjectId,
+        startTime: '2020-01-06T09:00:00.000Z',
+      });
+      expect(res.body).toMatchObject({
+        isError: true,
+        result: { error: 'startTime must be in the future.' },
+      });
+    });
+
+    it("another student can't use the token; the owner confirms it once", async () => {
+      const prepared = await prepare(studentAToken, 'cancelLesson', { bookingId: bookingAId });
+      const { token } = prepared.body as { token: string };
+
+      await confirm(studentBToken, token).expect(403);
+      expect(await statusOf(bookingAId)).toBe('PENDING');
+
+      const res = await confirm(studentAToken, token).expect(201);
+      expect(res.body).toMatchObject({
+        tool: 'cancelLesson',
+        isError: false,
+        result: { id: bookingAId, status: 'CANCELLED' },
+      });
+      expect(await statusOf(bookingAId)).toBe('CANCELLED');
+
+      // Single use.
+      await confirm(studentAToken, token).expect(400);
+    });
+
+    it('an unknown token is 400', async () => {
+      await confirm(studentAToken, 'not-a-real-token').expect(400);
+    });
+
+    it("a tutor can't prepare a student's write tool: 403", async () => {
+      await prepare(tutorToken, 'cancelLesson', { bookingId: bookingAId }).expect(403);
+    });
+  });
+
+  it('GET /help/articles lists all help articles without a token', async () => {
+    const res = await http().get('/help/articles').expect(200);
+    expect((res.body as { id: string }[]).length).toBe(12);
   });
 
   it('the rate limit applies: once over it, 429 with Retry-After', async () => {

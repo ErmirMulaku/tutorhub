@@ -291,6 +291,25 @@ describe('AiGatewayController.confirm', () => {
     expect(invalidated).toEqual([]);
   });
 
+  it("403s for an MCP confirmation (only POST /ai/tools/confirm takes those), and doesn't burn it", async () => {
+    const executed: string[] = [];
+    const { service, invalidated } = makeConfirmations({ ...pending, origin: 'mcp' });
+    const controller = makeController(fakeLimits(), {
+      confirmations: service,
+      tools: makeTools({
+        ...bookLessonTool,
+        execute: () => {
+          executed.push('bookLesson');
+          return Promise.resolve({});
+        },
+      }),
+    });
+
+    await expect(controller.confirm(student, { token: 'tok' })).rejects.toThrow(ForbiddenException);
+    expect(invalidated).toEqual([]);
+    expect(executed).toEqual([]);
+  });
+
   it('403s when the tool no longer allows this principal kind', async () => {
     const { service } = makeConfirmations({
       ...pending,

@@ -3,7 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { PrincipalKind } from '../../auth/auth-user.js';
 import { RedisService } from '../limits/redis.service.js';
 
-const CONFIRMATION_TTL_SECONDS = 5 * 60;
+export const CONFIRMATION_TTL_SECONDS = 5 * 60;
 
 export interface StoredConfirmation {
   principalKind: PrincipalKind;
@@ -11,6 +11,12 @@ export interface StoredConfirmation {
   toolName: string;
   args: Record<string, unknown>;
   summary: string;
+  /**
+   * Which endpoint may confirm it: `mcp` tokens come from
+   * `POST /ai/tools/:name/prepare` and only `POST /ai/tools/confirm` accepts them;
+   * anything else is a chat proposal for `POST /ai/chat/confirm`.
+   */
+  origin?: 'chat' | 'mcp';
 }
 
 /**

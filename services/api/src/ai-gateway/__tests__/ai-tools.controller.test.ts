@@ -3,9 +3,14 @@ import { describe, expect, it } from '@jest/globals';
 import type { Response } from 'express';
 import {
   AiToolsController,
+  CONFIRMATION_TTL_SECONDS,
   TOOL_TASK_NAME,
-  WRITE_TOOLS_NOT_EXPOSED,
+  WRITE_TOOLS_NEED_CONFIRMATION,
 } from '../ai-tools.controller.js';
+import type {
+  ConfirmationService,
+  StoredConfirmation,
+} from '../confirmation/confirmation.service.js';
 import type { Principal } from '../auth/principal.js';
 import type { ConfigService } from '@nestjs/config';
 import type { RateLimitService } from '../limits/rate-limit.service.js';
@@ -47,6 +52,12 @@ function registry(executed: string[] = []): ToolRegistryService {
       kind: 'write',
       requiresConfirmation: true,
       execute: run('bookLesson'),
+      prepare: (principal, args) =>
+        Promise.resolve(
+          args['tutorId'] === 'nobody'
+            ? { error: 'Tutor not found.' }
+            : { summary: `Book for ${principal.id} with ${String(args['tutorId'])}?` },
+        ),
     }),
     tool({
       name: 'cancelLesson',
@@ -75,13 +86,35 @@ function fakeRes(headers: Record<string, string> = {}): Response {
   } as unknown as Response;
 }
 
+/** ConfirmationService over a Map: tokens are `token-1`, `token-2`, … */
+function fakeConfirmations(store = new Map<string, StoredConfirmation>()): ConfirmationService {
+  return {
+    create: (pending: StoredConfirmation) => {
+      const token = `token-${String(store.size + 1)}`;
+      store.set(token, pending);
+      return Promise.resolve(token);
+    },
+    get: (token: string) => Promise.resolve(store.get(token) ?? null),
+    invalidate: (token: string) => {
+      store.delete(token);
+      return Promise.resolve();
+    },
+  } as unknown as ConfirmationService;
+}
+
 function makeController(
-  opts: { executed?: string[]; rows?: UsageLogEntry[]; allowed?: boolean } = {},
+  opts: {
+    executed?: string[];
+    rows?: UsageLogEntry[];
+    allowed?: boolean;
+    tokens?: Map<string, StoredConfirmation>;
+  } = {},
 ): AiToolsController {
   return new AiToolsController(
     registry(opts.executed),
     fakeLimits(opts.allowed),
     recordingUsageLog(opts.rows ?? []),
+    fakeConfirmations(opts.tokens),
   );
 }
 
@@ -95,12 +128,18 @@ describe('AiToolsController', () => {
       ).toEqual(['search_help_articles']);
     });
 
-    it('a student sees their read tools, never a write tool', () => {
+    it('a student sees their read tools, and write tools that can be prepared', () => {
+      // cancelLesson here has no prepare(), so it can't be confirmed and isn't offered.
       expect(
         makeController()
           .list(student)
-          .map((t) => t.name),
-      ).toEqual(['search_help_articles', 'listMyLessons', 'searchTutors']);
+          .map((t) => `${t.name}:${t.kind}`),
+      ).toEqual([
+        'search_help_articles:read',
+        'listMyLessons:read',
+        'searchTutors:read',
+        'bookLesson:write',
+      ]);
     });
 
     it('returns name, description, input schema and kind', () => {
@@ -151,7 +190,7 @@ describe('AiToolsController', () => {
         const rows: UsageLogEntry[] = [];
         const call = makeController({ executed, rows }).execute(student, name, {}, fakeRes());
 
-        await expect(call).rejects.toThrow(new ForbiddenException(WRITE_TOOLS_NOT_EXPOSED));
+        await expect(call).rejects.toThrow(new ForbiddenException(WRITE_TOOLS_NEED_CONFIRMATION));
         expect(executed).toEqual([]);
         expect(rows.map((r) => r.status)).toEqual(['denied']);
       },
@@ -201,6 +240,186 @@ describe('AiToolsController', () => {
   });
 });
 
+describe('AiToolsController prepare + confirm (writes confirmed by a person)', () => {
+  const args = { tutorId: 't1', subjectId: 'sub1', startTime: '2099-12-16T15:00:00.000Z' };
+
+  describe('POST /ai/tools/:name/prepare', () => {
+    it('runs the checks, returns the summary and a token, and changes nothing', async () => {
+      const executed: string[] = [];
+      const rows: UsageLogEntry[] = [];
+      const tokens = new Map<string, StoredConfirmation>();
+
+      const prepared = await makeController({ executed, rows, tokens }).prepare(
+        student,
+        'bookLesson',
+        { arguments: args },
+        fakeRes(),
+      );
+
+      expect(prepared).toEqual({
+        tool: 'bookLesson',
+        isError: false,
+        summary: 'Book for s1 with t1?',
+        token: 'token-1',
+        expiresInSec: CONFIRMATION_TTL_SECONDS,
+      });
+      expect(executed).toEqual([]);
+      // Bound to this user and this tool, marked as an MCP confirmation.
+      expect(tokens.get('token-1')).toEqual({
+        principalKind: 'student',
+        principalId: 's1',
+        toolName: 'bookLesson',
+        args,
+        summary: 'Book for s1 with t1?',
+        origin: 'mcp',
+      });
+      expect(rows.map((r) => [r.task, r.status])).toEqual([[TOOL_TASK_NAME, 'ok']]);
+    });
+
+    it('a failed check is a tool error, and no token is created', async () => {
+      const tokens = new Map<string, StoredConfirmation>();
+      const prepared = await makeController({ tokens }).prepare(
+        student,
+        'bookLesson',
+        { arguments: { ...args, tutorId: 'nobody' } },
+        fakeRes(),
+      );
+
+      expect(prepared).toEqual({
+        tool: 'bookLesson',
+        isError: true,
+        result: { error: 'Tutor not found.' },
+      });
+      expect(tokens.size).toBe(0);
+    });
+
+    it('a read tool is 400: it runs through execute', async () => {
+      const call = makeController().prepare(student, 'listMyLessons', {}, fakeRes());
+      await expect(call).rejects.toThrow('listMyLessons is a read tool');
+    });
+
+    it('a write tool without checks is never offered: 403', async () => {
+      const call = makeController().prepare(student, 'cancelLesson', {}, fakeRes());
+      await expect(call).rejects.toThrow(ForbiddenException);
+    });
+
+    it('a tutor may not prepare a student tool: 403, logged as denied', async () => {
+      const rows: UsageLogEntry[] = [];
+      const call = makeController({ rows }).prepare(tutor, 'bookLesson', {}, fakeRes());
+      await expect(call).rejects.toThrow(
+        new ForbiddenException('tutor may not use tool: bookLesson'),
+      );
+      expect(rows.map((r) => r.status)).toEqual(['denied']);
+    });
+
+    it('an unknown tool is 404', async () => {
+      const call = makeController().prepare(student, 'deleteEverything', {}, fakeRes());
+      await expect(call).rejects.toThrow(NotFoundException);
+    });
+
+    it('over the rate limit: 429, no token', async () => {
+      const tokens = new Map<string, StoredConfirmation>();
+      const headers: Record<string, string> = {};
+      const call = makeController({ allowed: false, tokens }).prepare(
+        student,
+        'bookLesson',
+        { arguments: args },
+        fakeRes(headers),
+      );
+      await expect(call).rejects.toMatchObject({ status: 429 });
+      expect(headers['Retry-After']).toBe('42');
+      expect(tokens.size).toBe(0);
+    });
+  });
+
+  describe('POST /ai/tools/confirm', () => {
+    function pendingFor(
+      principal: Principal,
+      overrides: Partial<StoredConfirmation> = {},
+    ): Map<string, StoredConfirmation> {
+      return new Map([
+        [
+          'tok',
+          {
+            principalKind: principal.kind,
+            principalId: principal.id,
+            toolName: 'bookLesson',
+            args,
+            summary: 'Book?',
+            origin: 'mcp',
+            ...overrides,
+          },
+        ],
+      ]);
+    }
+
+    it('runs the stored action once, with the stored arguments, and logs it', async () => {
+      const executed: string[] = [];
+      const rows: UsageLogEntry[] = [];
+      const tokens = pendingFor(student);
+      const controller = makeController({ executed, rows, tokens });
+
+      const result = await controller.confirm(student, { token: 'tok' }, fakeRes());
+
+      expect(result).toEqual({ tool: 'bookLesson', isError: false, result: { ran: 'bookLesson' } });
+      expect(executed).toEqual(['bookLesson']);
+      expect(tokens.size).toBe(0);
+      expect(rows.map((r) => [r.task, r.status])).toEqual([[TOOL_TASK_NAME, 'ok']]);
+      // Single use.
+      await expect(controller.confirm(student, { token: 'tok' }, fakeRes())).rejects.toThrow(
+        'This confirmation has expired or was already used.',
+      );
+      expect(executed).toEqual(['bookLesson']);
+    });
+
+    it('an unknown or expired token is 400', async () => {
+      const call = makeController().confirm(student, { token: 'nope' }, fakeRes());
+      await expect(call).rejects.toThrow('This confirmation has expired or was already used.');
+    });
+
+    it("someone else's token is 403 and is not burned", async () => {
+      const tokens = pendingFor({ id: 's2', kind: 'student' });
+      const executed: string[] = [];
+      const call = makeController({ tokens, executed }).confirm(
+        student,
+        { token: 'tok' },
+        fakeRes(),
+      );
+
+      await expect(call).rejects.toThrow(
+        new ForbiddenException('This confirmation does not belong to you.'),
+      );
+      expect(tokens.has('tok')).toBe(true);
+      expect(executed).toEqual([]);
+    });
+
+    it("a chat confirmation can't be confirmed here: 403, not burned", async () => {
+      const tokens = pendingFor(student, { origin: undefined });
+      const call = makeController({ tokens }).confirm(student, { token: 'tok' }, fakeRes());
+
+      await expect(call).rejects.toThrow(ForbiddenException);
+      expect(tokens.has('tok')).toBe(true);
+    });
+
+    it('over the rate limit: 429, and the token still works later', async () => {
+      const tokens = pendingFor(student);
+      const call = makeController({ tokens, allowed: false }).confirm(
+        student,
+        { token: 'tok' },
+        fakeRes(),
+      );
+
+      await expect(call).rejects.toMatchObject({ status: 429 });
+      expect(tokens.has('tok')).toBe(true);
+    });
+
+    it('a token must be a non-empty string', async () => {
+      const call = makeController().confirm(student, { token: '' }, fakeRes());
+      await expect(call).rejects.toThrow('"token" must be a non-empty string.');
+    });
+  });
+});
+
 // The REAL tool definitions, built like the AI_TOOLS factory in ai-gateway.module.ts
 // (fake dependencies: nothing is called). If someone makes a write tool
 // reachable through /ai/tools, this fails.
@@ -210,21 +429,42 @@ describe('AiToolsController with the real tools', () => {
     new HelpArticlesTool(config, {} as never),
     ...new BookingToolsProvider({} as never, {} as never).tools,
   ]);
-  const controller = new AiToolsController(realTools, fakeLimits(), recordingUsageLog([]));
+  const controller = new AiToolsController(
+    realTools,
+    fakeLimits(),
+    recordingUsageLog([]),
+    fakeConfirmations(),
+  );
 
-  it('lists exactly the real read tools for each role, and no write tool', () => {
+  it('lists exactly the real tools for each role; tutors get no write tool', () => {
     expect(controller.list(tutor).map((t) => t.name)).toEqual(['search_help_articles']);
     expect(
       controller
         .list(student)
-        .map((t) => t.name)
+        .map((t) => `${t.name}:${t.kind}`)
         .sort(),
-    ).toEqual(['getAvailability', 'listMyLessons', 'searchTutors', 'search_help_articles']);
+    ).toEqual([
+      'bookLesson:write',
+      'cancelLesson:write',
+      'getAvailability:read',
+      'listMyLessons:read',
+      'searchTutors:read',
+      'search_help_articles:read',
+    ]);
   });
 
-  it.each(['bookLesson', 'cancelLesson'])('refuses to run the real write tool %s', async (name) => {
-    await expect(controller.execute(student, name, {}, fakeRes())).rejects.toThrow(
-      new ForbiddenException(WRITE_TOOLS_NOT_EXPOSED),
-    );
+  it.each(['bookLesson', 'cancelLesson'])(
+    'never runs the real write tool %s through execute',
+    async (name) => {
+      await expect(controller.execute(student, name, {}, fakeRes())).rejects.toThrow(
+        new ForbiddenException(WRITE_TOOLS_NEED_CONFIRMATION),
+      );
+    },
+  );
+
+  it('every real write tool can be prepared (has checks and a confirmation text)', () => {
+    const writes = realTools.list().filter((t) => t.kind === 'write');
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.every((t) => typeof t.prepare === 'function')).toBe(true);
   });
 });

@@ -326,6 +326,11 @@ export class AiGatewayController {
     if (pending.principalKind !== principal.kind || pending.principalId !== principal.id) {
       throw new ForbiddenException('This confirmation does not belong to you.');
     }
+    // An MCP client's prepared write is confirmed through its own elicitation
+    // (POST /ai/tools/confirm), never here.
+    if (pending.origin === 'mcp') {
+      throw new ForbiddenException('This confirmation was not made in the chat.');
+    }
     const tool = this.tools.get(pending.toolName);
     if (tool === undefined || !tool.allowedKinds.includes(principal.kind)) {
       throw new ForbiddenException(`${principal.kind} may not run tool: ${pending.toolName}`);
