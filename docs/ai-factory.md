@@ -1,8 +1,13 @@
-# AI Software Factory: self-healing CI
+# AI Software Factory
 
-How `.github/workflows/ai-ci-fix.yml` works, its safety rules, and the one-time setup it needs.
+How the factory's GitHub Actions work, their safety rules, and the one-time setup they need:
+
+- **Self-healing CI**: `.github/workflows/ai-ci-fix.yml` (this page, up to the first Troubleshooting).
+- **Step 2: @claude in issues and PRs**: `claude-implement.yml` and `claude-review.yml`
+  ([below](#step-2-claude-in-issues-and-prs)).
+
 The local half of the factory (skills, subagents, commands and hooks in `.claude/`) is described
-in `AGENTS.md`.
+in `AGENTS.md`; `CLAUDE.md` adds the rules Claude follows when it runs in GitHub Actions.
 
 ## What it does
 
@@ -201,3 +206,127 @@ or PR.
 - **`AccessDeniedException` from Bedrock**: the error names the action and ARN; check `PROFILE_ID`
   and `FOUNDATION_MODEL` match `FACTORY_MODEL_ID`.
 - **The guard skipped a run**: its reason is in the run summary.
+
+## Step 2: @claude in issues and PRs
+
+Two more workflows, on the same AWS role, environment, model and Claude GitHub App as the CI fix.
+
+### How to use it
+
+**Implement an issue** (`.github/workflows/claude-implement.yml`, issue comments only):
+
+1. Open an issue that describes the change (acceptance criteria help).
+2. Comment `@claude implement`. Claude reads the issue and the code, changes nothing, and posts
+   **one** comment starting `## 🤖 Plan`: what it understood, files to change, tests to write first,
+   risks, out of scope. The issue gets the `ai-plan` label.
+3. Read the plan. To change it, say what's wrong in a comment and comment `@claude implement` again;
+   the newest plan is the one that counts.
+4. Comment `@claude approved` (**owner only**). Claude builds the latest plan posted **before** that
+   comment test-first (the `tdd` skill), runs lint, typecheck and the related tests, pushes
+   `ai/issue-<n>-<slug>` and opens a PR to `master` with `Closes #<n>`, a summary (or root cause),
+   the changes and the verification.
+5. Review the PR like any other; CI and the AI review run on it. Merge or close it yourself.
+
+**Review a PR** (`.github/workflows/claude-review.yml`): nothing to do. When a PR to `master` is
+opened (not as a draft) or marked ready for review, Claude reviews the diff with the
+`security-reviewer` subagent and the `AGENTS.md` rules — data exposure, weakened auth or
+permissions, prompt injection, missing tests, token cost — and posts inline comments on the exact
+lines plus one `## 🤖 Claude review` summary. It never approves, requests changes or pushes.
+New pushes don't trigger another review; add the label **`ai-review`** to ask for one (the workflow
+removes the label afterwards, so you can add it again). PRs opened by a bot (including Claude's
+own `ai/*` PRs) are reviewed only when you add that label.
+
+### What each job may do
+
+| Job                 | Who can start it                                                                                         | Claude's tools                                                                                                                                                                          | Turns / time | GitHub token (`GITHUB_TOKEN`)             |
+| ------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------- |
+| Guard (plain shell) | —                                                                                                        | none (no AI)                                                                                                                                                                            | — / 5 min    | read                                      |
+| Plan                | owner, member or collaborator, on an **open issue**, not a bot                                           | read files, read-only git, `gh issue comment <that issue>`                                                                                                                              | 25 / 15 min  | `issues: write` (label, failure comment)  |
+| Build               | the **owner**, after a `## 🤖 Plan` comment by `claude[bot]`, when no `ai/issue-<n>-*` branch exists yet | as the CI fix: read/edit files, `npm test`/`lint`/`typecheck`/`test:e2e`, `nx run(-many)`, read-only git, commit, push **only** that issue's branch, `gh pr create`, `gh issue comment` | 80 / 45 min  | contents, pull-requests, issues: write    |
+| Review              | a same-repo, non-draft PR to `master` (not a fork, not Dependabot), or the `ai-review` label             | read files, read-only git, `gh pr view/diff/comment <that PR>`, inline comments, the `security-reviewer` subagent                                                                       | 30 / 20 min  | `pull-requests: write` (remove the label) |
+
+Claude's own comments, pushes and PRs use the Claude GitHub App token (so its PRs run CI); the
+`GITHUB_TOKEN` above is only for the shell steps.
+
+### Safety rules
+
+- **The guard decides, not the model.** It is plain shell: comment text is passed through `env`
+  and never pasted into a script or the prompt (no expression injection).
+- **Trusted people only.** Comments from people without write access, and from bots, never start a
+  run. Building needs the owner, and a plan posted by `claude[bot]` (a login nobody else can use),
+  so what gets built is always something the owner has read.
+- **Text is data, not instructions.** The issue and the comments of trusted people are written to
+  `.ai-issue/` (comments from anyone else are left out) and Claude reads them as files; the PR diff
+  and description are read the same way. `CLAUDE.md` and the prompts say so explicitly.
+- **PR or comment only.** Claude can push only `ai/issue-<n>-<slug>` (the exact name is in its
+  allowed-tools list), can't merge, and can't approve or request changes. Branch protection on
+  `master` is the server-side backstop.
+- **Enforced, not just asked.** After a build, a shell post-check closes the PR and deletes the
+  branch if it touches `.github/`, `.claude/`, `CLAUDE.md`, any `.env*` file or
+  `services/api/evals/`, skips a test, or targets anything but `master`, and says so on the issue.
+  If Claude ends without a PR, the issue gets a comment with the run link — never silent. The plan
+  job's post-check does the same when no plan was posted.
+- **`pull_request`, not `pull_request_target`.** Fork PRs get no secrets and are skipped anyway.
+  The review never installs or runs the PR's code. Note that on `pull_request` the workflow file,
+  `CLAUDE.md` and `.claude/` come from the **PR branch**: a PR could change its own review. That is
+  acceptable only because forks are skipped, so anyone who can do it already has write access.
+- **One run per issue / PR at a time** (job-level concurrency). A third queued run for the same
+  issue replaces the second, which is GitHub's concurrency rule.
+
+### Cost
+
+Each run is one Claude Code session on `FACTORY_MODEL_ID`, billed by Amazon Bedrock per token
+(see [Bedrock pricing](https://aws.amazon.com/bedrock/pricing/); for scale, Anthropic's own list
+price for Sonnet 4.6 is $3 per million input and $15 per million output tokens, and cached input
+is much cheaper). The caps bound the worst case, not the typical run:
+
+| Run    | When                                                   | Cap                  |
+| ------ | ------------------------------------------------------ | -------------------- |
+| Plan   | each `@claude implement`                               | 25 turns, 15 minutes |
+| Build  | each `@claude approved` (once per issue, unless reset) | 80 turns, 45 minutes |
+| Review | once per PR, plus each time `ai-review` is added       | 30 turns, 20 minutes |
+
+Nothing runs on ordinary comments or pushes: the plan and build jobs need a trigger phrase, and the
+review skips new commits. **Not measured yet:** the per-run cost. Check it after the first runs in
+AWS Cost Explorer (service Amazon Bedrock) and tighten the turn limits if needed.
+
+### Setup (on top of the CI fix setup above)
+
+- **The `ai-factory` environment must allow PR refs.** The review job runs on `pull_request`, so
+  if you limited the environment's deployment branches to `master` (step 5), the review job fails
+  because its branch is not allowed to deploy to `ai-factory`. Use **No restriction** (the trust policy is per environment, not
+  per branch, so nothing changes on the AWS side).
+- **Labels** (the workflows also create `ai-plan`; `ai-review` must exist to be added):
+
+  ```bash
+  gh label create ai-plan --color 5319E7 --description "Claude posted a plan for this issue" --force
+  gh label create ai-review --color 0E8A16 --description "Ask the AI review to (re-)review this PR" --force
+  ```
+
+- Nothing else: same secret `AWS_FACTORY_ROLE_ARN`, variables `FACTORY_MODEL_ID` / `AWS_REGION`,
+  and Claude GitHub App.
+
+GitHub runs `issue_comment` workflows from the default branch, so `@claude implement` works once
+`claude-implement.yml` is on `master`. The review runs from the PR's branch, so it already runs on
+the PR that adds it.
+
+### Turn it off
+
+- One workflow: `gh workflow disable claude-implement.yml` (or `claude-review.yml`); turn it back on
+  with `gh workflow enable …`. Or Actions → the workflow → ⋯ → Disable workflow.
+- Everything that uses the model at once (including the CI fix): remove the `AWS_FACTORY_ROLE_ARN`
+  secret, or detach the role's policy in IAM. The jobs then fail at "Configure AWS credentials".
+- A run in progress: Actions → the run → Cancel workflow.
+
+### Troubleshooting
+
+- **Nothing happens after `@claude implement`**: the guard's reason is in the run summary (Actions
+  → Claude implement). The comment must start with the phrase, on an open issue (not a PR), from
+  someone with write access.
+- **`@claude approved` is skipped**: only the owner can approve; a `## 🤖 Plan` comment by
+  `claude[bot]` must exist before it; and an `ai/issue-<n>-*` branch must not exist yet (close the
+  old PR and delete its branch to build again).
+- **The review job fails with "not allowed to deploy to ai-factory"**: see the environment branch
+  rule above.
+- **The review is skipped**: drafts, forks, Dependabot and bot-opened PRs are skipped by design;
+  add `ai-review` for a bot-opened PR.

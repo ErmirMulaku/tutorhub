@@ -101,7 +101,7 @@ the real safety net. The `.env` hook covers Claude's file tools, not shell comma
 ## AI Software Factory
 
 Claude Code agents also run in GitHub Actions, on top of the local `.claude/` setup. Everything they
-produce is a pull request or an issue that I review; nothing merges without me.
+produce is a pull request, an issue or a comment that I review; nothing merges without me.
 
 **Self-healing CI** (`.github/workflows/ai-ci-fix.yml`, details and setup in `docs/ai-factory.md`):
 
@@ -131,6 +131,23 @@ produce is a pull request or an issue that I review; nothing merges without me.
 
 **How to use it:** nothing to do — it runs when `master` goes red. To try it on an old failure:
 `gh workflow run ai-ci-fix.yml -f run_id=<failed CI run id>`.
+
+**Step 2: @claude in issues and PRs** (`claude-implement.yml`, `claude-review.yml`; details,
+cost and how to turn it off in `docs/ai-factory.md`):
+
+- **`@claude implement`** on an open issue (owner, member or collaborator) → Claude posts one
+  `## 🤖 Plan` comment (understood, files, tests first, risks, out of scope) and changes nothing;
+  label `ai-plan`.
+- **`@claude approved`** (owner only, after a plan by `claude[bot]`) → Claude builds the latest
+  plan test-first on `ai/issue-<n>-<slug>` and opens a PR with `Closes #<n>` and its verification.
+  The same post-check as the CI fix (plus `CLAUDE.md`) closes it if it breaks a rule, and the issue
+  is told when no PR comes out.
+- **AI review** on every non-draft, same-repo PR to `master` (label `ai-review` to re-run): the
+  `security-reviewer` subagent plus the rules above — data exposure, weakened auth or permissions,
+  prompt injection, missing tests, token cost — as inline comments and one summary. Read-only; it
+  never approves or blocks.
+- Same guard-in-shell, least-privilege role and `ai-factory` environment; issue, comment and diff
+  text is data, not instructions. `CLAUDE.md` holds the rules Claude follows in Actions.
 
 ## Commit & PR convention
 
