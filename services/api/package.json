@@ -23,10 +23,11 @@
     "db:seed-load": "tsx scripts/seed-load.ts",
     "rag:ingest": "tsx scripts/rag-ingest.ts",
     "rag:eval": "tsx scripts/rag-eval.ts",
-    "eval:chat": "tsc -p tsconfig.eval.json && node dist-eval/scripts/chat-eval.js",
-    "eval:judge": "tsc -p tsconfig.eval.json && node dist-eval/scripts/chat-judge.js",
-    "eval:plan": "tsc -p tsconfig.eval.json && node dist-eval/scripts/plan-eval.js",
-    "eval:compare": "tsc -p tsconfig.eval.json && node dist-eval/scripts/compare-eval.js"
+    "build:eval": "tsc -p tsconfig.eval.json && rm -rf dist-eval/src/ai-gateway/rag/help-articles && cp -r src/ai-gateway/rag/help-articles dist-eval/src/ai-gateway/rag/help-articles",
+    "eval:chat": "npm run build:eval && node dist-eval/scripts/chat-eval.js",
+    "eval:judge": "npm run build:eval && node dist-eval/scripts/chat-judge.js",
+    "eval:plan": "npm run build:eval && node dist-eval/scripts/plan-eval.js",
+    "eval:compare": "npm run build:eval && node dist-eval/scripts/compare-eval.js"
   },
   "dependencies": {
     "@apollo/server": "5.5.1",

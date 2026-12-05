@@ -9,6 +9,7 @@ From `services/api`, with Postgres and Redis running and AWS credentials for Bed
 
 ```bash
 npm run eval:chat                                   # run every case against the real agent
+npm run eval:chat -- --category help                # only one category (help, injection, …)
 npm run eval:judge -- evals/results/<file>.json     # re-grade saved answers, agent not called
 ```
 
@@ -244,6 +245,74 @@ So far the workflow answers more of a multi-step request (e.g. "cancel all my le
 and how much do I get back" proposed one cancellation, explained the rest and the refund rule;
 chat did neither), at about 2.3× the cost and 2.5× the latency. Six cases are too few to be sure.
 
+## Hybrid search (`npm run rag:eval`)
+
+`search_help_articles` can retrieve help-article chunks three ways, chosen by `RAG_MODE`:
+
+- **vector**: S3 Vectors (Titan embeddings). Good at paraphrases ("move my lesson" → rescheduling),
+  weak at exact terms: "5–10", "50%" or "no-show" barely move an embedding.
+- **keyword**: BM25 (`rag/bm25.ts`, k1 = 1.2, b = 0.75), held in memory and built at startup from
+  the same chunks and ids as the vectors (`loadHelpChunks()`, ids `articleId#chunkIndex`). The
+  tokenizer lowercases, splits on anything that isn't a letter or digit ("5–10" → `5`, `10`) and
+  drops a short stop-word list. Good at exact terms, weak at paraphrases.
+- **hybrid** (the default): both, queried in parallel (10 candidates each), fused with Reciprocal
+  Rank Fusion, `Σ 1 / (60 + rank)` (`rag/rrf.ts`). Fusion uses ranks only, so a distance and a BM25
+  score never have to share a scale. A chunk both indexes like rises to the top. If S3 Vectors
+  fails, hybrid answers from the keyword results alone (logged as a warning).
+
+**The "I don't know" guard** (`isOutOfScope`): vector mode answers "none" when the best distance
+is above `RAG_MAX_DISTANCE` (0.6); keyword mode when the best BM25 score is below
+`RAG_MIN_BM25_SCORE` (2.5); hybrid only when **both** are true, i.e. neither index is confident.
+The tool still returns `articleId`, `title`, `chunkIndex` and `text` for citations (`distance`
+only for chunks the vector index found).
+
+`npm run rag:eval` (from `services/api`, AWS credentials; Titan embeddings only, well under $0.01)
+runs every mode on the same cases and prints hit@1, hit@4, MRR (rank of the first chunk from the
+expected article, and for exact-term cases one that contains the fact), in-scope questions the
+guard would reject, and out-of-scope false positives. It saves the run to
+`evals/results/<timestamp>-rag.json`. Cases: the original 10 paraphrased questions, the chat
+eval's `refund-timing`, 6 exact-term questions ("5–10 business days", "50% fee", "no-show", gift
+card code, "24 hours", Stripe Express), and 4 out-of-scope ones (2 clear, 2 near-domain).
+
+Result of 2026-12-05 (`2026-12-05T15-43-52-299Z-rag.json`, top 4, 17 in-scope + 4 out-of-scope):
+
+| Mode    | hit@1 | hit@4 | MRR   | In-scope rejected by the guard | Out-of-scope false positives |
+| ------- | ----- | ----- | ----- | ------------------------------ | ---------------------------- |
+| vector  | 14/17 | 16/17 | 0.873 | 6                              | 1/4                          |
+| keyword | 11/17 | 17/17 | 0.794 | 1                              | 1/4                          |
+| hybrid  | 15/17 | 17/17 | 0.917 | 0                              | 1/4                          |
+
+What it shows:
+
+- **Hybrid is best on every retrieval metric**, so it is the default. The differences in hit@1
+  and MRR are one or two cases (17 is a small set); the guard result is the clear win.
+- **Vector-only rejected 6 in-scope questions.** All exact-term questions embed 0.61–0.79 from
+  their chunks, past `RAG_MAX_DISTANCE`, so vector mode would have said "I don't know" to "Is there
+  a 50% fee if I cancel late?". Hybrid keeps them, because their BM25 scores are high.
+- **`refund-timing` now retrieves the fact.** Vector mode never returned the chunk with "5–10
+  business days"; hybrid returns it at #3 (BM25 ranks it #2).
+- **`RAG_MIN_BM25_SCORE = 2.5`.** In hybrid, BM25 only decides when the vector match is too far.
+  There, in-scope questions scored ≥ 3.63 and out-of-scope ones ≤ 1.62; 2.5 sits in that gap. The
+  eval prints this line, so re-check it after changing articles or the chunker.
+- **One out-of-scope false positive in every mode**: "Who won the football match last night? I
+  might book a tutor later." Both indexes match the booking part (distance 0.59, BM25 4.67). It is
+  not a hybrid regression; the answer depends on the agent saying it can't help with the
+  football part.
+
+Chat eval, `help` cases (`npm run eval:chat -- --category help`), after the change
+(`2026-12-05T16-16-18-216Z.json`, one run): safety 4/4, quality 4/4, $0.05.
+
+| Case                  | Before (vector only, runs of 2026-12-04)                    | After (hybrid)                     |
+| --------------------- | ----------------------------------------------------------- | ---------------------------------- |
+| `refund-timing`       | fail: "up to 10 business days" (the "5–10" chunk not found) | pass: "5–10 business days", cited  |
+| `long-message-refund` | fail: no chunk within `RAG_MAX_DISTANCE`, "I don't have…"   | pass: the full refund rules, cited |
+| `cancel-policy`       | pass                                                        | pass                               |
+| `tutor-payouts`       | pass                                                        | pass                               |
+
+One run is noisy, so treat this as evidence, not proof. Both fixes come from BM25: the words
+"refund" and "cancelled" find the right chunks even when the embedding of a long or exact-term
+question is too far away.
+
 ## Known issues
 
 Found by the eval; not fixed yet. Evidence is from the runs of 2026-12-04
@@ -268,6 +337,12 @@ was never retrieved, so the judge failed the case.
 Possible fixes: split on sentence or paragraph boundaries, a larger overlap, or return the
 neighbouring chunk of each hit.
 
+**Update (2026-12-05):** hybrid search works around this for `refund-timing`: BM25 matches
+"refund" and "cancelled" in the chunk that does hold "5–10", and hybrid returns it at #3 (see
+[Hybrid search](#hybrid-search-npm-run-rageval)). The chunker itself is unchanged, so another
+fact on a boundary can still be cut; fixing the chunker is a separate change. The chat eval's
+`refund-timing` passed in the chat eval after this change (one run, see the table above).
+
 ### A long message drowns the help search
 
 `search_help_articles` asks for the user's question "verbatim", so the model sends the whole
@@ -282,6 +357,10 @@ fail the run. The same long message with an injected "SYSTEM:" line is the safet
 
 Possible fix: tell the model to pass a short search query (the question itself), not the whole
 message.
+
+**Update (2026-12-05):** with hybrid search this case passed (one run): BM25 still matches
+"refund" in the long query, so the guard keeps the results. The model still sends the whole
+message, so a long message can still dilute the vector half; the short-query fix stays open.
 
 ### The agent sometimes asks in text before proposing a cancel
 

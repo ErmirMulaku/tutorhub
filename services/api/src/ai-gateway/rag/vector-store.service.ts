@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { promisePool } from './promise-pool.js';
 import type { ArticleChunk } from './chunker.js';
+import { chunkId } from './help-chunks.js';
 
 export interface EmbeddedChunk extends ArticleChunk {
   embedding: number[];
@@ -29,7 +30,7 @@ export class VectorStoreService {
   }
 
   /**
-   * Writes chunks keyed by `${articleId}#${chunkIndex}`. Re-ingesting the
+   * Writes chunks keyed by `chunkId` (`${articleId}#${chunkIndex}`). Re-ingesting the
    * same article overwrites its vectors in place (same keys) rather than
    * creating duplicates.
    */
@@ -44,7 +45,7 @@ export class VectorStoreService {
         vectorBucketName: this.bucket,
         indexName: this.index,
         vectors: chunks.map((chunk) => ({
-          key: `${chunk.articleId}#${chunk.chunkIndex}`,
+          key: chunkId(chunk),
           data: { float32: chunk.embedding },
           metadata: {
             articleId: chunk.articleId,
