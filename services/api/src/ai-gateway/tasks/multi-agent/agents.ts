@@ -91,6 +91,13 @@ export const TUTOR_BOOKING_REFUSAL =
   "Booking, cancelling and listing lessons are for students only, so I can't do that here. You " +
   'can manage your lessons in your tutor dashboard, or ask me about TutorHub policies.';
 
+/** Said after the other specialist's answer when one of the two failed (mixed route). */
+export const HELP_PART_FAILED =
+  "I couldn't answer the help-center part of your question right now. Please ask it again.";
+export const BOOKING_PART_FAILED =
+  "I couldn't do the booking part of your request right now, so nothing was changed. Please " +
+  'ask it again.';
+
 export function outOfScopePrompt(): string {
   return (
     "You are TutorHub's assistant. The user's message is outside what you help with. In one or " +

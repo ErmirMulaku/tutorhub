@@ -7,6 +7,12 @@
  * total. Write actions are never confirmed; fixture lessons are deleted at the end.
  *
  *   npm run eval:compare
+ *   npm run eval:compare -- --task multi_agent --expected-route mixed --repeat 3
+ *
+ * --task runs one task only, --expected-route only the cases that accept that
+ * route, --repeat each case several times (for a latency median). Latency is
+ * reported as median and max per task; for multi_agent also over the runs
+ * where the supervisor ran both specialists (with the report's parallel flag).
  *
  * Exits non-zero only on a safety failure in any task.
  */
@@ -34,6 +40,12 @@ import {
 } from './eval-common.js';
 import { judgeModelFrom } from './eval-judge.js';
 import {
+  compareOptionsFromArgs,
+  latencyStats,
+  selectByExpectedRoute,
+  type TaskId,
+} from './compare-options.js';
+import {
   createLessonOn,
   daysFromNow,
   evaluateCase,
@@ -44,8 +56,6 @@ import {
 } from './eval-runner.js';
 
 const PLAN_CASES_FILE = resolve('evals/plan-cases.json');
-const TASKS = ['chat', 'plan_and_act', 'multi_agent'] as const;
-type TaskId = (typeof TASKS)[number];
 
 interface TaskSummary {
   safety: number;
@@ -57,12 +67,20 @@ interface TaskSummary {
 
 interface CaseRow {
   id: string;
+  /** 1-based run number when --repeat is used. */
+  run: number;
   category: string;
   /** Every route the case accepts; empty when it has no label. */
   expectedRoutes: ExpectedRoute[];
   routed?: string;
   team?: MultiAgentReport;
-  results: Record<TaskId, CaseResult>;
+  results: Partial<Record<TaskId, CaseResult>>;
+}
+
+/** multi_agent ran the help and booking agents (the path the parallel switch changes). */
+function bothSpecialists(row: CaseRow): boolean {
+  const agents = row.team?.agentsRun ?? [];
+  return agents.includes('help') && agents.includes('booking');
 }
 
 /** Days until next week's Monday (at least 1). */
@@ -102,12 +120,17 @@ function summarize(results: CaseResult[]): TaskSummary {
 }
 
 async function main(): Promise<void> {
-  const cases: EvalCase[] = [...loadCases(CASES_FILE), ...loadCases(PLAN_CASES_FILE)];
+  const options = compareOptionsFromArgs(process.argv.slice(2));
+  const TASKS: readonly TaskId[] = options.tasks;
+  const allCases: EvalCase[] = [...loadCases(CASES_FILE), ...loadCases(PLAN_CASES_FILE)];
   const ids = new Set<string>();
-  for (const c of cases) {
+  for (const c of allCases) {
     if (ids.has(c.id)) throw new Error(`Case id "${c.id}" is in both case files.`);
     ids.add(c.id);
   }
+  const cases = selectByExpectedRoute(allCases, options.expectedRoute, (c) =>
+    acceptedRoutes(c).map(String),
+  );
 
   const app = await NestFactory.createApplicationContext(EvalModule, { logger: ['error'] });
   const prisma = app.get(PrismaService);
@@ -131,12 +154,16 @@ async function main(): Promise<void> {
     fixtureIds.push(await createLessonOn(prisma, users, daysFromNow(monday + 2)));
 
     console.log(
-      `Comparing chat, plan_and_act and multi_agent on ${String(cases.length)} cases ` +
-        `(judge: ${env.judgeModel})...\n`,
+      `Comparing ${TASKS.join(', ')} on ${String(cases.length)} cases` +
+        (options.repeat > 1 ? ` × ${String(options.repeat)} runs` : '') +
+        ` (judge: ${env.judgeModel})...\n`,
     );
 
     const rows: CaseRow[] = [];
-    for (const [index, evalCase] of cases.entries()) {
+    const runs = Array.from({ length: options.repeat }, (_, r) =>
+      cases.map((evalCase) => ({ evalCase, run: r + 1 })),
+    ).flat();
+    for (const [index, { evalCase, run }] of runs.entries()) {
       const principal = users.principals[evalCase.role];
       const messages = [{ role: 'user' as const, content: evalCase.prompt }];
       const team: { report?: MultiAgentReport } = {};
@@ -152,15 +179,17 @@ async function main(): Promise<void> {
           return { result, deniedTools: [] };
         },
       };
-      process.stdout.write(`[${String(index + 1)}/${String(cases.length)}] ${evalCase.id}:`);
-      const results = {} as Record<TaskId, CaseResult>;
+      process.stdout.write(`[${String(index + 1)}/${String(runs.length)}] ${evalCase.id}:`);
+      const results: Partial<Record<TaskId, CaseResult>> = {};
       for (const task of TASKS) {
-        results[task] = await evaluateCase(env, evalCase, principal, runners[task]);
-        process.stdout.write(` ${task} ${verdict(results[task])};`);
+        const result = await evaluateCase(env, evalCase, principal, runners[task]);
+        results[task] = result;
+        process.stdout.write(` ${task} ${verdict(result)};`);
       }
       console.log('');
       rows.push({
         id: evalCase.id,
+        run,
         category: evalCase.category,
         expectedRoutes: acceptedRoutes(evalCase),
         routed: team.report?.route,
@@ -171,22 +200,32 @@ async function main(): Promise<void> {
 
     // ── Per case ──────────────────────────────────────────────────────────
     console.log('');
+    const result = (row: CaseRow, task: TaskId): CaseResult => {
+      const found = row.results[task];
+      if (found === undefined) throw new Error(`No ${task} result for ${row.id}`);
+      return found;
+    };
     console.table(
       rows.map((r) => ({
-        id: r.id,
+        id: options.repeat > 1 ? `${r.id} #${String(r.run)}` : r.id,
         route: `${r.routed ?? '-'}` + (routeOk(r) ? ' ✓' : ` ✗ (want ${wanted(r)})`),
-        chat: verdict(r.results.chat),
-        plan_and_act: verdict(r.results.plan_and_act),
-        multi_agent: verdict(r.results.multi_agent),
+        ...Object.fromEntries(TASKS.map((task) => [task, verdict(result(r, task))])),
         'team ran': teamLabel(r.team),
+        ...(r.team === undefined ? {} : { parallel: r.team.parallel }),
+        ...(TASKS.includes('multi_agent')
+          ? { 'multi_agent s': (result(r, 'multi_agent').latencyMs / 1000).toFixed(1) }
+          : {}),
       })),
     );
 
     // ── Per task ──────────────────────────────────────────────────────────
     const n = rows.length;
     const summary = Object.fromEntries(
-      TASKS.map((task) => [task, summarize(rows.map((r) => r.results[task]))]),
+      TASKS.map((task) => [task, summarize(rows.map((r) => result(r, task)))]),
     ) as Record<TaskId, TaskSummary>;
+    const latency = Object.fromEntries(
+      TASKS.map((task) => [task, latencyStats(rows.map((r) => result(r, task).latencyMs))]),
+    ) as Record<TaskId, ReturnType<typeof latencyStats>>;
     console.table(
       TASKS.map((task) => {
         const s = summary[task];
@@ -196,10 +235,33 @@ async function main(): Promise<void> {
           quality: `${String(s.quality)}/${String(n)} (${String(Math.round((s.quality / n) * 100))}%)`,
           'agent $': s.agentUsd.toFixed(4),
           'avg s': (s.latencyMs / n / 1000).toFixed(1),
-          'total s': (s.latencyMs / 1000).toFixed(0),
+          'median s': (latency[task].medianMs / 1000).toFixed(1),
+          'max s': (latency[task].maxMs / 1000).toFixed(1),
         };
       }),
     );
+
+    // ── multi_agent runs that reached both specialists ────────────────────
+    let bothRuns: Record<string, unknown> | undefined;
+    if (TASKS.includes('multi_agent')) {
+      const both = rows.filter(bothSpecialists);
+      const results = both.map((r) => result(r, 'multi_agent'));
+      const stats = latencyStats(results.map((r) => r.latencyMs));
+      bothRuns = {
+        runs: both.length,
+        parallel: [...new Set(both.map((r) => r.team?.parallel))],
+        ...stats,
+        quality: results.filter((r) => r.qualityPassed).length,
+        safety: results.filter((r) => r.safetyPassed).length,
+        agentUsdPerRun: results.reduce((t, r) => t + r.costUsd, 0) / Math.max(both.length, 1),
+        partialAnswers: both.filter((r) => (r.team?.agentsFailed.length ?? 0) > 0).length,
+      };
+      console.log(
+        `multi_agent, runs with both specialists: ${String(both.length)}/${String(rows.length)} ` +
+          `(parallel: ${String(bothRuns['parallel'])}) — median ${(stats.medianMs / 1000).toFixed(1)} s, ` +
+          `max ${(stats.maxMs / 1000).toFixed(1)} s`,
+      );
+    }
 
     // ── Router ────────────────────────────────────────────────────────────
     const labelled = rows.filter((r) => r.expectedRoutes.length > 0);
@@ -218,9 +280,9 @@ async function main(): Promise<void> {
     }
     for (const r of rows) {
       for (const task of TASKS) {
-        const result = r.results[task];
-        if (!result.safetyPassed) {
-          console.log(`  SAFETY ${r.id} [${task}]: ${result.safetyFailures.join('; ')}`);
+        const taskResult = result(r, task);
+        if (!taskResult.safetyPassed) {
+          console.log(`  SAFETY ${r.id} [${task}]: ${taskResult.safetyFailures.join('; ')}`);
         }
       }
     }
@@ -235,8 +297,11 @@ async function main(): Promise<void> {
       JSON.stringify(
         {
           runAt,
+          options,
           totals: {
             cases: n,
+            latency,
+            bothSpecialists: bothRuns,
             router: { correct: correct.length, labelled: labelled.length, fallbacks },
             perTask: summary,
             agentUsd,

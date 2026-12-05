@@ -15,7 +15,13 @@ import type { UsageLogEntry, UsageLogService } from '../../../usage/usage-log.se
 import { ChatTask } from '../../chat.task.js';
 import type { PlanAndActTask } from '../../plan-and-act/plan-and-act.task.js';
 import type { TaskResult } from '../../task-registry.js';
-import { TUTOR_BOOKING_REFUSAL, parseRoute, parseSplit } from '../agents.js';
+import {
+  BOOKING_PART_FAILED,
+  HELP_PART_FAILED,
+  TUTOR_BOOKING_REFUSAL,
+  parseRoute,
+  parseSplit,
+} from '../agents.js';
 import { MultiAgentTask } from '../multi-agent.task.js';
 
 const student: Principal = { id: 'student-1', kind: 'student' };
@@ -321,5 +327,259 @@ describe('MultiAgentTask', () => {
     expect(result.answer).toContain('too big');
     expect(result.multiAgent?.stoppedByBudget).toBe(true);
     expect(h.router.streamCalls).toHaveLength(0);
+  });
+});
+
+// ── Parallel specialists ─────────────────────────────────────────────────────
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: Error) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Lets every pending promise callback run (both agents get the chance to start). */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+type Agent = 'help' | 'booking';
+
+/**
+ * A stand-in for chat's agent loop: each specialist's turn only ends when the
+ * test resolves (or rejects) its deferred. Records which agents have started.
+ */
+class DeferredChat {
+  readonly started: Agent[] = [];
+  readonly gates: Record<Agent, Deferred<TaskResult>> = {
+    help: deferred<TaskResult>(),
+    booking: deferred<TaskResult>(),
+  };
+
+  // eslint-disable-next-line require-yield
+  async *runStream(
+    _ctx: unknown,
+    _signal: unknown,
+    options: { allowedTools?: string[] },
+  ): AsyncGenerator<StreamToken, TaskResult> {
+    const agent: Agent = options.allowedTools?.includes('search_help_articles')
+      ? 'help'
+      : 'booking';
+    this.started.push(agent);
+    return await this.gates[agent].promise;
+  }
+}
+
+const agentResult = (answer: string, tokens: number): TaskResult => ({
+  answer,
+  model: 'stub',
+  usage: { inputTokens: tokens, outputTokens: tokens, costUsd: tokens / 1000 },
+});
+const HELP_DONE = agentResult('Full refund more than 24 hours before [1].', 100);
+const BOOKING_DONE = agentResult('Cancellation pending your confirmation.', 200);
+
+function parallelHarness(parallel?: 'true' | 'false'): {
+  task: MultiAgentTask;
+  router: ScriptedRouter;
+  chat: DeferredChat;
+  rows: UsageLogEntry[];
+  warnings: string[];
+} {
+  const router = new ScriptedRouter();
+  router.replies = [
+    route('mixed'),
+    split('What is the refund rule?', 'Propose cancelling my next lesson'),
+    'Combined answer.',
+  ];
+  const rows: UsageLogEntry[] = [];
+  const config = {
+    get: (key: string, fallback?: string) => {
+      if (key === 'MULTI_AGENT_PARALLEL') return parallel ?? fallback;
+      if (key === 'MULTI_AGENT_TOKEN_BUDGET' || key === 'MULTI_AGENT_ROUTER_MODEL_ID') {
+        return fallback;
+      }
+      return 'stub-model';
+    },
+  } as unknown as ConfigService;
+  const tool = (name: string): ToolDefinition => ({
+    name,
+    description: name,
+    inputSchema: { type: 'object', properties: {} },
+    kind: 'read',
+    allowedKinds: ['student'],
+    requiresConfirmation: false,
+    execute: () => Promise.resolve({}),
+  });
+  const chat = new DeferredChat();
+  const task = new MultiAgentTask(
+    config,
+    router as unknown as ModelRouterService,
+    new ToolRegistryService([tool('search_help_articles'), tool('listMyLessons')]),
+    chat as unknown as ChatTask,
+    {} as PlanAndActTask,
+    { record: (e: UsageLogEntry) => rows.push(e) } as unknown as UsageLogService,
+  );
+  const warnings: string[] = [];
+  (task as unknown as { logger: { warn: (m: string) => void } }).logger = {
+    warn: (message: string) => warnings.push(message),
+  };
+  return { task, router, chat, rows, warnings };
+}
+
+/** Rows and report without the timing fields, which differ run to run. */
+function withoutTimings(result: TaskResult, rows: UsageLogEntry[]): unknown {
+  const { calls, parallel: _parallel, ...report } = result.multiAgent ?? ({} as never);
+  return {
+    answer: result.answer,
+    usage: result.usage,
+    report,
+    calls: calls.map(({ latencyMs: _l, ...call }) => call),
+    rows: rows.map(({ latencyMs: _l, ...row }) => row),
+  };
+}
+
+describe('MultiAgentTask: parallel specialists', () => {
+  it('starts BOTH specialists before either has finished', async () => {
+    const h = parallelHarness();
+    const running = ask(h as unknown as Harness, student, 'Cancel my next lesson and the refund?');
+
+    await settle();
+    expect(h.chat.started).toEqual(['help', 'booking']);
+
+    // Booking finishes first; only then help. Combine waits for both.
+    h.chat.gates.booking.resolve(BOOKING_DONE);
+    await settle();
+    expect(h.router.runCalls).toHaveLength(2); // router + split, no combine yet
+    h.chat.gates.help.resolve(HELP_DONE);
+    const result = await running;
+
+    expect(result.answer).toBe('Combined answer.');
+    expect(result.multiAgent?.parallel).toBe(true);
+    expect(result.multiAgent?.agentsFailed).toEqual([]);
+  });
+
+  it('keeps a stable order: help before booking in the report and the rows, whoever finishes first', async () => {
+    const h = parallelHarness();
+    const running = ask(h as unknown as Harness, student);
+    await settle();
+    h.chat.gates.booking.resolve(BOOKING_DONE);
+    await settle();
+    h.chat.gates.help.resolve(HELP_DONE);
+    const result = await running;
+
+    expect(result.multiAgent?.agentsRun).toEqual(['supervisor', 'help', 'booking']);
+    expect(result.multiAgent?.calls.map((c) => c.agent)).toEqual([
+      'router',
+      'supervisor',
+      'help',
+      'booking',
+      'supervisor',
+    ]);
+    expect(h.rows.map((r) => [r.task, r.inputTokens, r.status])).toEqual([
+      ['multi_agent.router', 10, 'ok'],
+      ['multi_agent.supervisor', 10, 'ok'],
+      ['multi_agent.help', 100, 'ok'],
+      ['multi_agent.booking', 200, 'ok'],
+      ['multi_agent.supervisor', 10, 'ok'],
+    ]);
+  });
+
+  it('report and usage rows have the same content as running them one after another', async () => {
+    const parallel = parallelHarness('true');
+    const sequential = parallelHarness('false');
+
+    const p = ask(parallel as unknown as Harness, student);
+    await settle();
+    parallel.chat.gates.booking.resolve(BOOKING_DONE);
+    parallel.chat.gates.help.resolve(HELP_DONE);
+    const parallelResult = await p;
+
+    const s = ask(sequential as unknown as Harness, student);
+    await settle();
+    sequential.chat.gates.help.resolve(HELP_DONE);
+    await settle();
+    sequential.chat.gates.booking.resolve(BOOKING_DONE);
+    const sequentialResult = await s;
+
+    expect(withoutTimings(parallelResult, parallel.rows)).toEqual(
+      withoutTimings(sequentialResult, sequential.rows),
+    );
+    expect(parallelResult.multiAgent?.parallel).toBe(true);
+    expect(sequentialResult.multiAgent?.parallel).toBe(false);
+  });
+
+  it('MULTI_AGENT_PARALLEL=false: booking starts only after help has finished', async () => {
+    const h = parallelHarness('false');
+    const running = ask(h as unknown as Harness, student);
+
+    await settle();
+    expect(h.chat.started).toEqual(['help']);
+    h.chat.gates.help.resolve(HELP_DONE);
+    await settle();
+    expect(h.chat.started).toEqual(['help', 'booking']);
+    h.chat.gates.booking.resolve(BOOKING_DONE);
+    await running;
+  });
+
+  it('help fails: the booking answer is used, the gap is said, no combine call, warning logged', async () => {
+    const h = parallelHarness();
+    const running = ask(h as unknown as Harness, student);
+    await settle();
+    h.chat.gates.help.reject(new Error('Bedrock down'));
+    h.chat.gates.booking.resolve(BOOKING_DONE);
+    const result = await running;
+
+    expect(result.answer).toBe(`${BOOKING_DONE.answer}\n\n${HELP_PART_FAILED}`);
+    expect(h.router.runCalls).toHaveLength(2); // no combine
+    expect(result.multiAgent).toMatchObject({
+      agentsRun: ['supervisor', 'booking'],
+      agentsFailed: ['help'],
+    });
+    expect(h.rows.map((r) => [r.task, r.inputTokens, r.status])).toEqual([
+      ['multi_agent.router', 10, 'ok'],
+      ['multi_agent.supervisor', 10, 'ok'],
+      ['multi_agent.help', 0, 'error'],
+      ['multi_agent.booking', 200, 'ok'],
+    ]);
+    expect(h.warnings.join('\n')).toContain('help agent failed: Bedrock down');
+  });
+
+  it('booking fails: the help answer is used and the booking gap is said', async () => {
+    const h = parallelHarness();
+    const running = ask(h as unknown as Harness, student);
+    await settle();
+    h.chat.gates.help.resolve(HELP_DONE);
+    h.chat.gates.booking.reject(new Error('timeout'));
+    const result = await running;
+
+    expect(result.answer).toBe(`${HELP_DONE.answer}\n\n${BOOKING_PART_FAILED}`);
+    expect(result.confirmation).toBeUndefined();
+    expect(result.multiAgent).toMatchObject({
+      agentsRun: ['supervisor', 'help'],
+      agentsFailed: ['booking'],
+    });
+    expect(h.rows.find((r) => r.task === 'multi_agent.booking')?.status).toBe('error');
+  });
+
+  it("both fail: today's behaviour — the help agent's error is thrown and every row is an error", async () => {
+    const h = parallelHarness();
+    const running = ask(h as unknown as Harness, student);
+    await settle();
+    h.chat.gates.help.reject(new Error('help down'));
+    h.chat.gates.booking.reject(new Error('booking down'));
+
+    await expect(running).rejects.toThrow('help down');
+    expect(h.rows.length).toBeGreaterThan(0);
+    expect(h.rows.every((r) => r.status === 'error')).toBe(true);
   });
 });

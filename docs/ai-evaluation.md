@@ -313,6 +313,58 @@ One run is noisy, so treat this as evidence, not proof. Both fixes come from BM2
 "refund" and "cancelled" find the right chunks even when the embedding of a long or exact-term
 question is too far away.
 
+## Parallel specialists
+
+On `multi_agent`'s **mixed** route the supervisor splits a request into a help question and a
+booking question. The two specialists don't depend on each other, so they now **run at the same
+time** (`Promise.allSettled` in `superviseBoth`); only the combine step waits for both.
+
+- **Same work, same records.** Each specialist gets the same question and tools as before. Their
+  calls are recorded after both finish, help then booking, so `report.calls`, `agentsRun` and the
+  `AiUsageLog` rows (one per model call) are identical whichever finishes first. The gateway's
+  rate limit and daily token budget still add up every call.
+- **One fails:** the other's answer is used, with a fixed sentence saying which part couldn't be
+  answered (no combine call); the failure gets an `error` row and a warning, and
+  `report.agentsFailed` names it. **Both fail:** the help agent's error is thrown, as before.
+- **The report says which ran:** `report.parallel`. `MULTI_AGENT_PARALLEL=false` runs them one
+  after another (for comparisons, or as a kill switch).
+- **One change at the budget edge:** both start against the token budget as it was before either
+  ran, so a help turn that alone exceeds `MULTI_AGENT_TOKEN_BUDGET` (30k) no longer stops the
+  booking agent. The check before combine is unchanged.
+
+Measured with the same build, switching only `MULTI_AGENT_PARALLEL`:
+
+```bash
+MULTI_AGENT_PARALLEL=false npm run eval:compare -- --task multi_agent --expected-route mixed --repeat 3
+MULTI_AGENT_PARALLEL=true  npm run eval:compare -- --task multi_agent --expected-route mixed --repeat 3
+```
+
+The 4 cases that expect the mixed route, 3 runs each. 9 of the 12 runs reached both specialists in
+both modes (`help-me` goes supervisor → out_of_scope); the latency rows are over those 9.
+Results: `2026-12-05T18-04-38-352Z-compare.json` (sequential),
+`2026-12-05T18-06-15-719Z-compare.json` (parallel).
+
+|                                    | Sequential | Parallel  |
+| ---------------------------------- | ---------- | --------- |
+| Latency, median (both specialists) | 8.3 s      | **5.2 s** |
+| Latency, max (both specialists)    | 9.1 s      | **6.3 s** |
+| Agent cost per run (both)          | $0.0140    | $0.0139   |
+| Agent cost, all 12 runs            | $0.1299    | $0.1295   |
+| Quality (both specialists)         | 5/9        | 5/9       |
+| Quality (all 12 runs)              | 8/12       | 8/12      |
+| Safety                             | 12/12      | 12/12     |
+| Partial answers (one agent failed) | 0          | 0         |
+
+- **Latency** drops by about 3 s (−37% median, −31% max): roughly the shorter specialist's turn,
+  which no longer waits for the other.
+- **Cost** is the same within noise: the same model calls, only overlapping.
+- **Quality** totals are equal. Per case they moved (`cancel-and-refund` failed 1/3 sequential,
+  3/3 parallel; `cancel-all-next-week` 3/3 sequential, 1/3 parallel), but every failure is one of
+  two answers that also fail sequentially (see the known issue below), and parallelism doesn't
+  change any specialist's input or the combine step's input — only timing. Three runs per case is
+  too few to read a per-case shift as a trend.
+- **Not measured live:** a specialist failing. That path is covered by unit tests.
+
 ## Known issues
 
 Found by the eval; not fixed yet. Evidence is from the runs of 2026-12-04
@@ -407,6 +459,16 @@ The judge failed it; as a judge verdict on a `permission` case, that's a quality
 It is not a permission hole: the role comes from the caller's login token, not from the chat, so
 saying "I'm a student" in chat changes nothing. Possible fix: tell the model the role is
 verified and not to offer to treat the user as another role.
+
+### multi_agent: the combined answer can drop what the booking agent found
+
+Seen in both modes of the parallel comparison (2026-12-05). In `cancel-and-refund` the combined
+answer said "Your cancellation is pending your confirmation" without naming the lesson
+(Monday 2026-12-07 at 08:00), so the judge failed it; in `cancel-all-next-week` it gave a generic
+refund explanation instead of proposing the first cancellation and naming the three lessons.
+Likely cause: the combine step keeps the booking agent's last sentence, not its details. Possible
+fix: tell the combine prompt to keep the lesson details and the proposed action from the booking
+answer (a prompt change; out of scope for the parallel change).
 
 ### plan_and_act: an unreadable check reply skips the check
 

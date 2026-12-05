@@ -19,6 +19,8 @@ import type {
   TaskUsage,
 } from '../task-registry.js';
 import {
+  BOOKING_PART_FAILED,
+  HELP_PART_FAILED,
   TUTOR_BOOKING_REFUSAL,
   bookingAgentPrompt,
   combineMessage,
@@ -40,10 +42,33 @@ const BUDGET_ANSWER =
   'Sorry — that request is too big for me to handle in one go. Please split it into smaller ' +
   'questions.';
 
-/** What one agent produced. */
+/**
+ * What one specialist produced. It isn't written to the report yet: the
+ * supervisor runs two at once and records them in a fixed order afterwards
+ * ({@link MultiAgentTask.recordAgent}).
+ */
 interface AgentAnswer {
+  agent: 'help' | 'booking';
   answer: string;
   result?: TaskResult;
+  /** It answered (a tutor's refusal counts); false when the budget stopped it first. */
+  answered: boolean;
+  /** Its model calls' usage and timing; absent when it made none. */
+  call?: { usage: TaskUsage; started: number; finished: number };
+}
+
+/** `Promise.allSettled` for one promise: the sequential mode settles them one by one. */
+async function settled<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
+  try {
+    return { status: 'fulfilled', value: await promise };
+  } catch (reason) {
+    return { status: 'rejected', reason };
+  }
+}
+
+/** Logs "<agent> agent failed" text for a rejected specialist. */
+function failureText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function lastUserText(input: ChatInputDto): string {
@@ -80,6 +105,8 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
   readonly inputDto = ChatInputDto;
   private readonly routerModelChain: [string, ...string[]];
   private readonly tokenBudget: number;
+  /** MULTI_AGENT_PARALLEL=false runs the mixed route's specialists one after another. */
+  private readonly parallel: boolean;
   private readonly logger = new Logger(MultiAgentTask.name);
 
   constructor(
@@ -95,6 +122,7 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
     this.routerModelChain = routerModel === '' ? this.modelChain : [routerModel];
     const budget = Number(config.get<string>('MULTI_AGENT_TOKEN_BUDGET', ''));
     this.tokenBudget = Number.isFinite(budget) && budget > 0 ? budget : DEFAULT_TOKEN_BUDGET;
+    this.parallel = config.get<string>('MULTI_AGENT_PARALLEL', 'true') !== 'false';
   }
 
   async run(ctx: TaskContext<ChatInputDto>): Promise<TaskResult> {
@@ -107,10 +135,10 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
 
       let parts: { answer: string; help?: TaskResult; booking?: TaskResult };
       if (route === 'help') {
-        const help = await this.helpAgent(run, ctx.input.messages);
+        const help = this.recordAgent(run, await this.helpAgent(run, ctx.input.messages));
         parts = { answer: help.answer, help: help.result };
       } else if (route === 'booking') {
-        const booking = await this.bookingAgent(run, ctx.input.messages);
+        const booking = this.recordAgent(run, await this.bookingAgent(run, ctx.input.messages));
         parts = { answer: booking.answer, booking: booking.result };
       } else if (route === 'out_of_scope') {
         parts = { answer: await this.outOfScope(run) };
@@ -175,8 +203,7 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
       .map((tool) => tool.name)
       .filter((name) => name !== HELP_TOOL);
     if (bookingTools.length === 0) {
-      run.report.agentsRun.push('booking');
-      return { answer: TUTOR_BOOKING_REFUSAL };
+      return { agent: 'booking', answer: TUTOR_BOOKING_REFUSAL, answered: true };
     }
     return this.runAgent(run, 'booking', messages, {
       systemPrompt: bookingAgentPrompt(new Date(), run.ctx.principal.kind),
@@ -184,7 +211,7 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
     });
   }
 
-  /** One specialist turn on chat's agent loop. */
+  /** One specialist turn on chat's agent loop. Recorded by the caller ({@link recordAgent}). */
   private async runAgent(
     run: TeamRun,
     agent: 'help' | 'booking',
@@ -193,7 +220,7 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
   ): Promise<AgentAnswer> {
     if (run.overBudget()) {
       run.report.stoppedByBudget = true;
-      return { answer: BUDGET_ANSWER };
+      return { agent, answer: BUDGET_ANSWER, answered: false };
     }
     const started = Date.now();
     const stream = this.chat.runStream({ ...run.ctx, input: { messages } }, undefined, options);
@@ -201,9 +228,38 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
     while (!next.done) {
       next = await stream.next();
     }
-    run.record(agent, next.value.usage, started, 'ok');
-    run.report.agentsRun.push(agent);
-    return { answer: next.value.answer, result: next.value };
+    return {
+      agent,
+      answer: next.value.answer,
+      result: next.value,
+      answered: true,
+      call: { usage: next.value.usage, started, finished: Date.now() },
+    };
+  }
+
+  /** Writes one specialist's call and its place in `agentsRun` to the report. */
+  private recordAgent(run: TeamRun, outcome: AgentAnswer): AgentAnswer {
+    if (outcome.call !== undefined) {
+      const { usage, started, finished } = outcome.call;
+      run.record(outcome.agent, usage, started, 'ok', true, finished);
+    }
+    if (outcome.answered) {
+      run.report.agentsRun.push(outcome.agent);
+    }
+    return outcome;
+  }
+
+  /** A specialist that threw: an error row (no usage known) and a warning. */
+  private recordFailure(
+    run: TeamRun,
+    agent: 'help' | 'booking',
+    started: number,
+    err: unknown,
+  ): undefined {
+    run.record(agent, { inputTokens: 0, outputTokens: 0, costUsd: 0 }, started, 'error');
+    run.report.agentsFailed.push(agent);
+    this.logger.warn(`multi_agent ${agent} agent failed: ${failureText(err)}`);
+    return undefined;
   }
 
   private async outOfScope(run: TeamRun): Promise<string> {
@@ -264,17 +320,73 @@ export class MultiAgentTask implements TaskDefinition<ChatInputDto> {
       question === null ? undefined : [{ role: 'user', content: question }];
     const helpMessages = asks(split.helpQuestion);
     const bookingMessages = asks(split.bookingQuestion);
-    const help = helpMessages === undefined ? undefined : await this.helpAgent(run, helpMessages);
+    if (helpMessages !== undefined && bookingMessages !== undefined) {
+      return this.superviseBoth(run, request, helpMessages, bookingMessages);
+    }
+    const help =
+      helpMessages === undefined
+        ? undefined
+        : this.recordAgent(run, await this.helpAgent(run, helpMessages));
     const booking =
-      bookingMessages === undefined ? undefined : await this.bookingAgent(run, bookingMessages);
+      bookingMessages === undefined
+        ? undefined
+        : this.recordAgent(run, await this.bookingAgent(run, bookingMessages));
+    // One specialist (or none) had a part: its answer is the answer.
+    const only = help ?? booking;
+    return {
+      answer: only?.answer ?? (await this.outOfScope(run)),
+      help: help?.result,
+      booking: booking?.result,
+    };
+  }
+
+  /**
+   * Both specialists have a part. They don't depend on each other, so they run
+   * at the same time (MULTI_AGENT_PARALLEL=false: one after another) and only
+   * the combine step waits for both. Each is recorded afterwards, help then
+   * booking, so the report and usage rows don't depend on which finished first.
+   * If one fails, the other's answer is used and the missing part is said; if
+   * both fail, the help agent's error is thrown (as before).
+   */
+  private async superviseBoth(
+    run: TeamRun,
+    request: string,
+    helpMessages: ChatInputDto['messages'],
+    bookingMessages: ChatInputDto['messages'],
+  ): Promise<{ answer: string; help?: TaskResult; booking?: TaskResult }> {
+    run.report.parallel = this.parallel;
+    const started = Date.now();
+    const [helpRun, bookingRun] = this.parallel
+      ? await Promise.allSettled([
+          this.helpAgent(run, helpMessages),
+          this.bookingAgent(run, bookingMessages),
+        ])
+      : [
+          await settled(this.helpAgent(run, helpMessages)),
+          await settled(this.bookingAgent(run, bookingMessages)),
+        ];
+
+    if (helpRun.status === 'rejected' && bookingRun.status === 'rejected') {
+      throw helpRun.reason;
+    }
+    const help =
+      helpRun.status === 'fulfilled'
+        ? this.recordAgent(run, helpRun.value)
+        : this.recordFailure(run, 'help', started, helpRun.reason);
+    const booking =
+      bookingRun.status === 'fulfilled'
+        ? this.recordAgent(run, bookingRun.value)
+        : this.recordFailure(run, 'booking', started, bookingRun.reason);
+
+    // One part is missing: the other's answer, and say what couldn't be done.
+    if (help === undefined && booking !== undefined) {
+      return { answer: `${booking.answer}\n\n${HELP_PART_FAILED}`, booking: booking.result };
+    }
+    if (booking === undefined && help !== undefined) {
+      return { answer: `${help.answer}\n\n${BOOKING_PART_FAILED}`, help: help.result };
+    }
     if (help === undefined || booking === undefined) {
-      // One specialist (or none) had a part: its answer is the answer.
-      const only = help ?? booking;
-      return {
-        answer: only?.answer ?? (await this.outOfScope(run)),
-        help: help?.result,
-        booking: booking?.result,
-      };
+      throw new Error('unreachable: both specialists failed');
     }
 
     // 4. One combined answer, written from both answers (as data).
@@ -363,6 +475,8 @@ class TeamRun {
     agentsRun: [],
     calls: [],
     stoppedByBudget: false,
+    parallel: false,
+    agentsFailed: [],
   };
   readonly rowsToLog: (AgentCallUsage & { agent: AgentName; status: UsageStatus })[] = [];
   logged = false;
@@ -379,13 +493,14 @@ class TeamRun {
     started: number,
     status: UsageStatus,
     logRow = true,
+    finished = Date.now(),
   ): void {
     const call: AgentCallUsage = {
       agent,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       costUsd: usage.costUsd,
-      latencyMs: Date.now() - started,
+      latencyMs: finished - started,
     };
     this.report.calls.push(call);
     if (logRow && agent !== 'plan_and_act') {
