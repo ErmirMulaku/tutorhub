@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { EntityNotFoundError } from '../../../common/errors.js';
+import { BadRequestDomainError, EntityNotFoundError } from '../../../common/errors.js';
 import type { BookingService } from '../../../bookings/booking.service.js';
 import { ToolDispatcher } from '../../../assistant/assistant.tools.js';
 import type { Principal } from '../../auth/principal.js';
@@ -65,6 +65,126 @@ describe('BookingToolsProvider', () => {
       const provider = makeProvider({});
       const summary = tool(provider, 'cancelLesson').summarize?.({ bookingId: 'b1' });
       expect(summary).toBe('Cancel booking b1?');
+    });
+  });
+
+  describe('cancelLesson.prepare (checks before asking the user)', () => {
+    const lesson = {
+      booking: {
+        id: 'b1',
+        status: 'CONFIRMED',
+        startTime: new Date('2099-12-16T15:00:00.000Z'),
+      },
+      tutorName: 'Lena Hartmann',
+      subjectName: 'Physics',
+    };
+
+    it("describes the caller's own cancellable lesson by name, time and tutor", async () => {
+      let calledWith: { id: string; studentId: string } | undefined;
+      const provider = makeProvider({
+        describeForStudent: (id, studentId) => {
+          calledWith = { id, studentId };
+          return Promise.resolve(lesson as never);
+        },
+      });
+
+      const result = await tool(provider, 'cancelLesson').prepare?.(owner, { bookingId: 'b1' });
+
+      expect(result).toEqual({
+        summary: 'Cancel Physics with Lena Hartmann on Wed 16 Dec 2099, 15:00 UTC?',
+      });
+      expect(calledWith).toEqual({ id: 'b1', studentId: owner.id });
+    });
+
+    it("refuses someone else's booking (the service hides it as not found)", async () => {
+      const provider = makeProvider({
+        describeForStudent: (id) => Promise.reject(new EntityNotFoundError('Booking', id)),
+      });
+
+      const result = await tool(provider, 'cancelLesson').prepare?.(owner, { bookingId: 'b9' });
+
+      expect(result).toEqual({ error: expect.stringContaining('Booking') as unknown });
+    });
+
+    it.each(['CANCELLED', 'COMPLETED', 'NO_SHOW'])(
+      'refuses a lesson that is already %s',
+      async (status) => {
+        const provider = makeProvider({
+          describeForStudent: () =>
+            Promise.resolve({ ...lesson, booking: { ...lesson.booking, status } } as never),
+        });
+
+        const result = await tool(provider, 'cancelLesson').prepare?.(owner, { bookingId: 'b1' });
+
+        expect(result).toEqual({
+          error: `This lesson is ${status} and can't be cancelled.`,
+        });
+      },
+    );
+
+    it('requires bookingId without calling the service', async () => {
+      let called = false;
+      const provider = makeProvider({
+        describeForStudent: () => {
+          called = true;
+          return Promise.resolve(lesson as never);
+        },
+      });
+
+      expect(await tool(provider, 'cancelLesson').prepare?.(owner, {})).toEqual({
+        error: 'bookingId is required.',
+      });
+      expect(called).toBe(false);
+    });
+  });
+
+  describe('bookLesson.prepare (checks before asking the user)', () => {
+    const names = { tutorName: 'Lena Hartmann', subjectName: 'Physics' };
+    const args = { tutorId: 't1', subjectId: 'sub1', startTime: '2099-12-16T15:00:00.000Z' };
+
+    it('describes the lesson by subject, tutor, time and length', async () => {
+      let calledWith: { tutorId: string; subjectId: string } | undefined;
+      const provider = makeProvider({
+        describeNewLesson: (tutorId, subjectId) => {
+          calledWith = { tutorId, subjectId };
+          return Promise.resolve(names);
+        },
+      });
+
+      const result = await tool(provider, 'bookLesson').prepare?.(owner, args);
+
+      expect(result).toEqual({
+        summary: 'Book Physics with Lena Hartmann on Wed 16 Dec 2099, 15:00 UTC (60 min)?',
+      });
+      expect(calledWith).toEqual({ tutorId: 't1', subjectId: 'sub1' });
+    });
+
+    it('refuses a subject the tutor does not teach (the service says why)', async () => {
+      const provider = makeProvider({
+        describeNewLesson: () =>
+          Promise.reject(new BadRequestDomainError('This tutor does not teach that subject.')),
+      });
+
+      expect(await tool(provider, 'bookLesson').prepare?.(owner, args)).toEqual({
+        error: 'This tutor does not teach that subject.',
+      });
+    });
+
+    it.each([
+      [{ ...args, tutorId: '' }, 'tutorId, subjectId and startTime are required.'],
+      [{ ...args, startTime: 'next tuesday' }, 'startTime must be an ISO date-time.'],
+      [{ ...args, startTime: '2020-01-06T09:00:00.000Z' }, 'startTime must be in the future.'],
+    ])('refuses bad arguments without calling the service: %j', async (bad, error) => {
+      let called = false;
+      const provider = makeProvider({
+        describeNewLesson: () => {
+          called = true;
+          return Promise.resolve(names);
+        },
+      });
+
+      expect(await tool(provider, 'bookLesson').prepare?.(owner, bad)).toEqual({ error });
+      expect(called).toBe(false);
     });
   });
 

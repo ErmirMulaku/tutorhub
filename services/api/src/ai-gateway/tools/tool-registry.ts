@@ -15,7 +15,17 @@ export interface ToolDefinition {
   execute(principal: Principal, args: Record<string, unknown>): Promise<unknown>;
   /** Required for `kind: 'write'` — the human-readable confirmation-card text. */
   summarize?(args: Record<string, unknown>): string;
+  /**
+   * For `kind: 'write'` tools offered outside the chat (`POST /ai/tools/:name/prepare`):
+   * runs the checks that can fail before anything changes (ownership, status, a
+   * time in the future) and describes the action by name for the person who has
+   * to confirm it. Changes nothing.
+   */
+  prepare?(principal: Principal, args: Record<string, unknown>): Promise<PreparedWrite>;
 }
+
+/** What {@link ToolDefinition.prepare} returns: a summary to confirm, or why not. */
+export type PreparedWrite = { summary: string } | { error: string };
 
 /** DI token for the array of registered tool definitions (see {@link AiGatewayModule}). */
 export const AI_TOOLS = 'AI_TOOLS';

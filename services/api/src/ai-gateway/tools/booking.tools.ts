@@ -1,10 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { PrincipalKind } from '../../auth/auth-user.js';
-import { BookingService } from '../../bookings/booking.service.js';
+import { canTransition } from '../../bookings/booking-status.js';
+import { BookingService, SLOT_MINUTES } from '../../bookings/booking.service.js';
 import type { Booking, BookingStatus } from '../../generated/prisma/client.js';
 import { ToolDispatcher, TOOLS as LEGACY_TOOL_SPECS } from '../../assistant/assistant.tools.js';
 import type { Principal } from '../auth/principal.js';
-import type { ToolDefinition } from './tool-registry.js';
+import type { PreparedWrite, ToolDefinition } from './tool-registry.js';
 
 const STUDENT_ONLY: PrincipalKind[] = ['student'];
 type LegacyToolName = 'searchTutors' | 'getAvailability' | 'bookLesson';
@@ -36,6 +37,23 @@ function summarizeBookLesson(args: Record<string, unknown>): string {
   return `Book this lesson: tutor ${argString(args, 'tutorId')}, subject ${argString(args, 'subjectId')}, ${formatted}.`;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "Wed 16 Dec 2026, 15:00 UTC": a time a person can check before confirming. */
+function formatWhen(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const weekday = WEEKDAYS[date.getUTCDay()]?.slice(0, 3) ?? '';
+  const month = MONTHS[date.getUTCMonth()] ?? '';
+  return (
+    `${weekday} ${String(date.getUTCDate())} ${month} ${String(date.getUTCFullYear())}, ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`
+  );
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
 /**
  * Supplies the booking-related tool definitions for the new registry.
  *
@@ -61,6 +79,34 @@ export class BookingToolsProvider {
         throw new Error(`Missing legacy tool spec: ${name}`);
       }
       const isWrite = name === 'bookLesson';
+      const prepareBookLesson = async (
+        _principal: Principal,
+        args: Record<string, unknown>,
+      ): Promise<PreparedWrite> => {
+        const tutorId = argString(args, 'tutorId');
+        const subjectId = argString(args, 'subjectId');
+        const startTime = argString(args, 'startTime');
+        if (tutorId === '' || subjectId === '' || startTime === '') {
+          return { error: 'tutorId, subjectId and startTime are required.' };
+        }
+        const start = new Date(startTime);
+        if (Number.isNaN(start.getTime())) {
+          return { error: 'startTime must be an ISO date-time.' };
+        }
+        if (start.getTime() <= Date.now()) {
+          return { error: 'startTime must be in the future.' };
+        }
+        try {
+          const { tutorName, subjectName } = await bookings.describeNewLesson(tutorId, subjectId);
+          return {
+            summary:
+              `Book ${subjectName} with ${tutorName} on ${formatWhen(start)} ` +
+              `(${String(SLOT_MINUTES)} min)?`,
+          };
+        } catch (err) {
+          return { error: errorMessage(err, 'This lesson cannot be booked.') };
+        }
+      };
       return {
         name: spec.name,
         description: spec.description,
@@ -70,6 +116,7 @@ export class BookingToolsProvider {
         requiresConfirmation: isWrite,
         execute: (principal, args) => dispatcher.execute(name, JSON.stringify(args), principal.id),
         summarize: isWrite ? summarizeBookLesson : undefined,
+        prepare: isWrite ? prepareBookLesson : undefined,
       };
     };
 
@@ -103,6 +150,27 @@ export class BookingToolsProvider {
           }
         },
         summarize: (args) => `Cancel booking ${argString(args, 'bookingId')}?`,
+        prepare: async (principal: Principal, args: Record<string, unknown>) => {
+          const bookingId = argString(args, 'bookingId');
+          if (bookingId === '') {
+            return { error: 'bookingId is required.' };
+          }
+          try {
+            const { booking, tutorName, subjectName } = await bookings.describeForStudent(
+              bookingId,
+              principal.id,
+            );
+            // The same state machine cancelForStudent applies when it runs.
+            if (!canTransition(booking.status, 'CANCELLED')) {
+              return { error: `This lesson is ${booking.status} and can't be cancelled.` };
+            }
+            return {
+              summary: `Cancel ${subjectName} with ${tutorName} on ${formatWhen(booking.startTime)}?`,
+            };
+          } catch (err) {
+            return { error: errorMessage(err, 'This lesson cannot be cancelled.') };
+          }
+        },
       },
       {
         name: 'listMyLessons',
