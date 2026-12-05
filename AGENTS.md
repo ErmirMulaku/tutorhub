@@ -149,6 +149,22 @@ cost and how to turn it off in `docs/ai-factory.md`):
 - Same guard-in-shell, least-privilege role and `ai-factory` environment; issue, comment and diff
   text is data, not instructions. `CLAUDE.md` holds the rules Claude follows in Actions.
 
+## MCP server
+
+`services/mcp` exposes TutorHub to MCP clients (Claude Desktop, Claude Code, Inspector, our own
+`npm run mcp:demo`): tools, resources (help articles, my lessons), prompts, and writes confirmed by
+the person through **elicitation**. Details: `docs/mcp.md`.
+
+- **The API decides; the server is a thin bridge.** Every tool, resource and permission comes from
+  the API for the caller's token (`/ai/tools`, `/help/articles`): same guard, role check, rate
+  limit and `mcp_tool` usage log as the chat. No database access, no tool logic in the server.
+- **No write without the person.** `bookLesson` and `cancelLesson` are listed only to clients that
+  declared elicitation. A call is `prepare` (the API's checks, a summary, a single-use token bound
+  to the user) → a confirm form the client shows the person → `confirm` only on "yes". The token
+  never leaves the server process; the client carries only an HMAC-sealed id for it.
+- **Stated limit:** elicitation proves the client showed a form, not that a human clicked it; a
+  client that auto-accepts defeats it. Hence: hidden from clients that can't elicit.
+
 ## Commit & PR convention
 
 - Commits follow Conventional Commits with a single imperative, capitalised subject ≤ 50 chars
@@ -941,6 +957,51 @@ How it works, trade-offs and numbers: `docs/MICRO_FRONTENDS.md`.
   - CORS is `*`, not one origin: public, cookie-free files, and a single origin would break
     shell previews.
   - Commit 4 is `feat`, not `test` (it adds behaviour).
+
+### Phase 13 — MCP server v2 (resources, prompts, writes with elicitation) ✅
+
+Made the read-only MCP server complete, from a scoped plan approved before any code. How it works
+and its limits: `docs/mcp.md`.
+
+**Built:**
+
+- **API:** `POST /ai/tools/:name/prepare` (runs a write tool's new `prepare()` checks, returns a
+  summary by name and a single-use token, changes nothing) and `POST /ai/tools/confirm`, reusing the
+  chat's confirmation tokens; tokens now carry their origin, so chat and MCP can't confirm each
+  other's. `GET /ai/tools` lists writes as `kind: write`; `GET /help/articles` lists the articles.
+- **MCP server:** resources (`tutorhub://help/{articleId}`, `tutorhub://me/lessons`), three prompts,
+  and `bookLesson`/`cancelLesson` behind elicitation, written once with the SDK's multi-round-trip
+  `inputRequired` and served to both protocol eras through `serveStdio`.
+- **Our own client:** `npm run mcp:demo`, over real stdio, answering confirmations in the terminal.
+
+**Verified (not just generated):**
+
+- **Read the installed SDK (2.4.0), not memory:** on the 2026-07-28 spec `elicitInput` is
+  deprecated and throws; elicitation is `input_required` + an attacker-controlled `requestState`.
+  A throwaway spike proved, before any code, how capabilities arrive in each era and that the SDK's
+  legacy shim serves older clients from the same handler.
+- **Tests:** **321** API unit tests (prepare checks, prepare/confirm, origin, help list) and the
+  write flow in the API e2e suite on real Postgres + Redis (16 tests there); **58** MCP tests, every
+  write scenario against both eras. **Tested the tests:** six mutants of the safety rules (writes listed
+  to any client, an argument token used, no state check, state not bound to the tool, decline as
+  yes, no capability check on a call) — one survived at first (decline as yes), a test was added,
+  then all six failed.
+- **Live, against the local API over real stdio:** negotiated 2026-07-28; as a student, booked a
+  lesson through `bookLesson` (summary with names, answered `y`), then `cancelLesson` answered `n`
+  and with closed input (row unchanged, `PENDING|0`), then `y` (`CANCELLED|1`), then again (refused
+  by the check, no form); as a tutor, one tool and no lessons resource. The test booking was then
+  deleted.
+- **Security review** (`security-reviewer` on the diff): no critical or high findings; three fixed,
+  each test-first. **Medium:** "single use" was peek-then-delete without checking the delete, so two
+  confirms at the same moment could both run the tool (only DB constraints stopped the second) —
+  now only the request whose Redis `DEL` removed the token runs it, in both the MCP and the chat
+  confirm; a real-Redis e2e test fails on the old code. **Low:** tutor-controlled names are put on
+  one line and capped in the confirmation text; only our own domain errors reach the model, not a
+  raw database error.
+- **Caught by running it:** piped answers (`echo y | …`) crashed the demo with "readline was
+  closed" (stdin ended before the question). Answers are now queued, and end of input declines.
+- **Not done:** remote HTTP transport and OAuth (a later step); whether a given Claude Desktop
+  version declares elicitation is not tested here (without it, only read tools appear).
 
 ---
 

@@ -27,7 +27,7 @@ import { InvalidBookingTransitionError, SlotUnavailableError } from './booking.e
 import type { BookInput } from './dto/book-input.js';
 import type { CreateBookingDto } from './dto/create-booking.dto.js';
 
-const SLOT_MINUTES = 60;
+export const SLOT_MINUTES = 60;
 /** Page size when the client doesn't say, and the most it may ask for. */
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
@@ -419,6 +419,48 @@ export class BookingService {
       throw new EntityNotFoundError('Booking', id);
     }
     return this.transition(booking, BookingStatus.CANCELLED);
+  }
+
+  /**
+   * A booking the student owns, with its tutor's and subject's names, for a
+   * confirmation text. Hidden as 404 if it is not theirs. Changes nothing.
+   */
+  async describeForStudent(
+    id: string,
+    studentId: string,
+  ): Promise<{ booking: Booking; tutorName: string; subjectName: string }> {
+    const booking = await this.prisma.booking.findUnique({
+      where: { id },
+      include: { tutor: { select: { name: true } }, subject: { select: { name: true } } },
+    });
+    if (booking === null || booking.studentId !== studentId) {
+      throw new EntityNotFoundError('Booking', id);
+    }
+    const { tutor, subject, ...rest } = booking;
+    return { booking: rest, tutorName: tutor.name, subjectName: subject.name };
+  }
+
+  /**
+   * The names for a lesson about to be booked, checking the tutor and subject
+   * exist and the tutor teaches it. Availability is checked when it is booked.
+   */
+  async describeNewLesson(
+    tutorId: string,
+    subjectId: string,
+  ): Promise<{ tutorName: string; subjectName: string }> {
+    const [tutor, subject] = await Promise.all([
+      this.prisma.tutor.findUnique({ where: { id: tutorId }, select: { name: true } }),
+      this.prisma.subject.findUnique({
+        where: { id: subjectId },
+        select: { name: true, tutorId: true },
+      }),
+    ]);
+    if (tutor === null) throw new EntityNotFoundError('Tutor', tutorId);
+    if (subject === null) throw new EntityNotFoundError('Subject', subjectId);
+    if (subject.tutorId !== tutorId) {
+      throw new BadRequestDomainError('This tutor does not teach that subject.');
+    }
+    return { tutorName: tutor.name, subjectName: subject.name };
   }
 
   // --- Tutor-facing (dashboard) ---

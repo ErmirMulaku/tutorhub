@@ -10,6 +10,15 @@ import { loadHelpArticles, type HelpArticle } from '../ai-gateway/rag/articles.j
 @ApiTags('help')
 @Controller('help/articles')
 export class HelpArticlesController {
+  @Get()
+  @ApiOkResponse({ description: 'Every help-center article, as { id, title }.' })
+  async list(): Promise<Pick<HelpArticle, 'id' | 'title'>[]> {
+    const articles = await loadHelpArticles();
+    return articles
+      .map(({ id, title }) => ({ id, title }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
   @Get(':id')
   @ApiOkResponse({ description: 'One help-center article.' })
   async get(@Param('id') id: string): Promise<HelpArticle> {

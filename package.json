@@ -22,7 +22,8 @@
     "test:scripts": "node --test 'scripts/__tests__/*.test.mjs'",
     "factory:report": "node scripts/factory-report.mjs",
     "prepare": "husky",
-    "dev:mfe": "nx run-many -t dev -p @ermulaku/dashboard-ng @ermulaku/dashboard-reviews --parallel=2 --outputStyle=stream"
+    "dev:mfe": "nx run-many -t dev -p @ermulaku/dashboard-ng @ermulaku/dashboard-reviews --parallel=2 --outputStyle=stream",
+    "mcp:demo": "npm run mcp:demo --workspace @ermulaku/mcp --"
   },
   "lint-staged": {
     "*.ts": [
