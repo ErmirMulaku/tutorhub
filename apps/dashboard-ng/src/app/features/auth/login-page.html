@@ -1,7 +1,17 @@
 <div class="login">
   <div class="login__panel">
-    <div class="login__brand">
-      Tutor<strong>Hub</strong> <span class="login__eyebrow">FOR TUTORS</span>
+    <div class="login__header">
+      <div class="login__brand">
+        Tutor<strong>Hub</strong> <span class="login__eyebrow">FOR TUTORS</span>
+      </div>
+      <button
+        type="button"
+        class="login__theme-btn"
+        aria-label="Toggle theme"
+        (click)="toggleTheme()"
+      >
+        <svg [th-icon]="theme() === 'dark' ? 'sun' : 'moon'"></svg>
+      </button>
     </div>
 
     @if (unverified()) {

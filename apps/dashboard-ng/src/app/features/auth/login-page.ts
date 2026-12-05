@@ -5,7 +5,9 @@ import { Router, RouterLink } from '@angular/router';
 import { AuthActions, Button } from '@ermulaku/dashboard-kit';
 import { Store } from '@ngrx/store';
 import { AuthApiService, isEmailNotVerified } from '../../core/auth/auth-api.service';
+import { UiActions, uiFeature } from '../../core/ui/ui.store';
 import { isValidEmail } from '../../core/validation';
+import { Icon } from '../../shared/icon';
 import { VerifyPanel, type VerifiedSession } from './verify-panel';
 
 const SEED_EMAIL = 'lena@tutor.example.com';
@@ -13,7 +15,7 @@ const SEED_EMAIL = 'lena@tutor.example.com';
 /** Port of features/auth/LoginScreen.tsx. */
 @Component({
   selector: 'th-login-page',
-  imports: [ReactiveFormsModule, RouterLink, Button, VerifyPanel],
+  imports: [ReactiveFormsModule, RouterLink, Button, VerifyPanel, Icon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './login-page.html',
 })
@@ -22,6 +24,12 @@ export class LoginPage {
   private readonly router = inject(Router);
   private readonly authApi = inject(AuthApiService);
   private readonly destroyRef = inject(DestroyRef);
+
+  protected readonly theme = this.store.selectSignal(uiFeature.selectTheme);
+
+  protected toggleTheme(): void {
+    this.store.dispatch(UiActions.toggleTheme());
+  }
 
   // A typed reactive form; `nonNullable` means reset() goes back to these
   // seed values instead of null. Prefilled with the seed tutor, like React.

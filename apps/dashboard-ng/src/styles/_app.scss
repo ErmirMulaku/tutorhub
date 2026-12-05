@@ -306,9 +306,29 @@ body {
   box-shadow: var(--shadow-md);
   padding: 32px;
 }
+.login__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
 .login__brand {
   font-size: 17px;
   font-weight: 600;
+}
+.login__theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.login__theme-btn:hover {
+  color: var(--ink);
 }
 .login__eyebrow {
   font-size: 9px;
