@@ -991,6 +991,13 @@ and its limits: `docs/mcp.md`.
   and with closed input (row unchanged, `PENDING|0`), then `y` (`CANCELLED|1`), then again (refused
   by the check, no form); as a tutor, one tool and no lessons resource. The test booking was then
   deleted.
+- **Security review** (`security-reviewer` on the diff): no critical or high findings; three fixed,
+  each test-first. **Medium:** "single use" was peek-then-delete without checking the delete, so two
+  confirms at the same moment could both run the tool (only DB constraints stopped the second) —
+  now only the request whose Redis `DEL` removed the token runs it, in both the MCP and the chat
+  confirm; a real-Redis e2e test fails on the old code. **Low:** tutor-controlled names are put on
+  one line and capped in the confirmation text; only our own domain errors reach the model, not a
+  raw database error.
 - **Caught by running it:** piped answers (`echo y | …`) crashed the demo with "readline was
   closed" (stdin ended before the question). Answers are now queued, and end of input declines.
 - **Not done:** remote HTTP transport and OAuth (a later step); whether a given Claude Desktop

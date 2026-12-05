@@ -95,7 +95,8 @@ What makes it hold:
   before our handler runs; a valid one must name a write prepared for the **same tool**.
 - **The API re-checks at confirm.** Owner and role again (a wrong owner gets `403` and the token is
   not burned), the rate limit (a `429` doesn't burn it either), then the token is deleted and the
-  tool runs once. Chat and MCP tokens are separate: each confirm endpoint refuses the other's.
+  tool runs once: only the request whose Redis `DEL` removed it runs, so two confirms sent at the
+  same moment can't both run it. Chat and MCP tokens are separate: each confirm endpoint refuses the other's.
 - **The API still enforces the rules when it runs**: the booking state machine, the database
   constraint against double booking.
 
@@ -236,7 +237,8 @@ a placeholder like `<your token>` in anything you share.
 - **API** (`services/api`): the controller unit tests and `test/ai-tools.e2e-test.ts` (real HTTP,
   JWTs, Postgres and Redis) cover listing by role, execute refusing writes, prepare changing nothing
   and refusing another student's booking or a past time, confirm running once, a wrong owner not
-  burning the token, a chat token refused by the MCP confirm (and the reverse), and the rate limit.
+  burning the token, a chat token refused by the MCP confirm (and the reverse), two confirms of one
+  token at the same moment (exactly one runs: Redis `DEL` decides), and the rate limit.
   The write tools' `prepare()` checks are unit-tested in `tools/__tests__/booking.tools.test.ts`.
 - **MCP server** (`services/mcp`): a real SDK `Client` connected in memory through `serveStdio`, so
   both eras are served as over stdio. Write tools: accept; decline, cancel, an unticked box and a
