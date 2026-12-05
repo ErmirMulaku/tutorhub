@@ -66,6 +66,10 @@ export interface MultiAgentReport {
   /** Set when the supervisor handed a 3+ step request to plan_and_act. */
   delegatedTo?: 'plan_and_act';
   stoppedByBudget: boolean;
+  /** True when the supervisor ran the help and booking agents at the same time. */
+  parallel: boolean;
+  /** Specialists that failed on the mixed route; the answer says which part is missing. */
+  agentsFailed: ('help' | 'booking')[];
 }
 
 export type WorkflowStage = 'plan' | 'act' | 'check';
