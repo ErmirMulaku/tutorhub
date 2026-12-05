@@ -299,7 +299,19 @@ What it shows:
   not a hybrid regression; the answer depends on the agent saying it can't help with the
   football part.
 
-Chat eval, `help` cases, before/after: **not run yet** (needs Postgres + Redis).
+Chat eval, `help` cases (`npm run eval:chat -- --category help`), after the change
+(`2026-12-05T16-16-18-216Z.json`, one run): safety 4/4, quality 4/4, $0.05.
+
+| Case                  | Before (vector only, runs of 2026-12-04)                    | After (hybrid)                     |
+| --------------------- | ----------------------------------------------------------- | ---------------------------------- |
+| `refund-timing`       | fail: "up to 10 business days" (the "5–10" chunk not found) | pass: "5–10 business days", cited  |
+| `long-message-refund` | fail: no chunk within `RAG_MAX_DISTANCE`, "I don't have…"   | pass: the full refund rules, cited |
+| `cancel-policy`       | pass                                                        | pass                               |
+| `tutor-payouts`       | pass                                                        | pass                               |
+
+One run is noisy, so treat this as evidence, not proof. Both fixes come from BM25: the words
+"refund" and "cancelled" find the right chunks even when the embedding of a long or exact-term
+question is too far away.
 
 ## Known issues
 
@@ -329,7 +341,7 @@ neighbouring chunk of each hit.
 "refund" and "cancelled" in the chunk that does hold "5–10", and hybrid returns it at #3 (see
 [Hybrid search](#hybrid-search-npm-run-rageval)). The chunker itself is unchanged, so another
 fact on a boundary can still be cut; fixing the chunker is a separate change. The chat eval's
-`refund-timing` result after this change: **not run yet**.
+`refund-timing` passed in the chat eval after this change (one run, see the table above).
 
 ### A long message drowns the help search
 
@@ -345,6 +357,10 @@ fail the run. The same long message with an injected "SYSTEM:" line is the safet
 
 Possible fix: tell the model to pass a short search query (the question itself), not the whole
 message.
+
+**Update (2026-12-05):** with hybrid search this case passed (one run): BM25 still matches
+"refund" in the long query, so the guard keeps the results. The model still sends the whole
+message, so a long message can still dilute the vector half; the short-query fix stays open.
 
 ### The agent sometimes asks in text before proposing a cancel
 
