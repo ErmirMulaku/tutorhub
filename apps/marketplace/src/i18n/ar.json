@@ -162,6 +162,7 @@
   "lessons": {
     "title": "دروسي",
     "subtitle": "أدِر دروسك القادمة والسابقة.",
+    "loading": "جارٍ تحميل دروسك…",
     "tabUpcoming": "القادمة",
     "tabPast": "السابقة",
     "with": "مع {tutor}",

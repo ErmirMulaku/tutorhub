@@ -162,6 +162,7 @@
   "lessons": {
     "title": "My lessons",
     "subtitle": "Manage your upcoming and past lessons.",
+    "loading": "Loading your lessons…",
     "tabUpcoming": "Upcoming",
     "tabPast": "Past",
     "with": "with {tutor}",
