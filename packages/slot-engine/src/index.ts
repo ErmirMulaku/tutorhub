@@ -6,6 +6,7 @@
  */
 
 export { getAvailableSlots } from './get-available-slots.js';
+export { isSlotInPast } from './is-slot-in-past.js';
 export { getOffsetMs, zonedWallTimeToUtcMs } from './timezone.js';
 export type {
   BookingInterval,
